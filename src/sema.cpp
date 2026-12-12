@@ -839,7 +839,7 @@ void Sema::layoutLocals(FuncInstance* inst) {
     inst->userLocalBytes = cum;
     // 8 个 8 字节 temp 槽（编译器用）
     inst->tempBase = baseLocal + cum;
-    inst->localBytes = cum + 64;
+    inst->localBytes = cum + 48;   // temp 槽 0..4 共 40 字节 + 8 余量（原 64 有 24 字节浪费）
 }
 
 VarSlot* Sema::findVar(FuncInstance* inst, const std::string& name) {

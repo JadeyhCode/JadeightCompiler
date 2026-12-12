@@ -1430,6 +1430,7 @@ void CodeGen::emitPrint(Expr* a, FuncInstance* inst) {
     Type* t = a->type;
     emitExpr(a, inst);
     if (!t) return;
+    bool printed = true;
     switch (t->kind) {
         case TypeKind::Char:
             insT(OP_COUT, TD_U8, "", "print char");
@@ -1477,10 +1478,18 @@ void CodeGen::emitPrint(Expr* a, FuncInstance* inst) {
         case TypeKind::Struct:
             Diag::error(a->loc, "cannot print struct '" + t->name + "' directly");
             em_.popD(8);
+            printed = false;
             break;
         default:
             em_.popD(8);
+            printed = false;
             break;
+    }
+    // print 统一补换行：COUT 本身只输出值/字符（printc 因此可以拼字符串）
+    if (printed) {
+        pushConst(1, '\n');
+        insT(OP_COUT, TD_U8, "", "print newline");
+        em_.popD(1);
     }
 }
 

@@ -9,20 +9,19 @@
 
 void j8_print(int td, unsigned long long v) {
     switch (td) {
-        case 0:   // u8：字符 + 换行（VM 的 COUT 对 1 字节一律当字符）
-        case 4:   // i8：同上（VM 的 withIntType 对 sizeof==1 走 char 分支）
+        case 0:   // u8：只输出字符（换行由 print 之后的 COUT 补）
+        case 4:   // i8：同上
             putchar((int)(v & 0xFF));
-            putchar('\n');
             break;
         case 1:   // u16
         case 2:   // u32
         case 3:   // u64
-            printf("%llu\n", v);
+            printf("%llu", v);
             break;
         case 5:   // i16
         case 6:   // i32
         case 7:   // i64
-            printf("%lld\n", (long long)v);
+            printf("%lld", (long long)v);
             break;
         case 10: {  // f32：低 32 位是 IEEE-754 位模式
             unsigned int bits = (unsigned int)(v & 0xFFFFFFFFu);

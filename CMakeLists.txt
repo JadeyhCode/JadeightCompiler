@@ -35,5 +35,10 @@ add_executable(j8run runtime/j8run.cpp)
 target_include_directories(j8run PRIVATE ${JADEIGHT_VM_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(j8run PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(j8run PRIVATE ${LIBFFI_LIBRARIES} dl Threads::Threads)
+# 产物瘦身：去掉未用段 + 符号表（Release 下不影响性能）
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    target_link_options(j8run PRIVATE -Wl,--gc-sections -s)
+    target_link_options(j8c PRIVATE -Wl,--gc-sections -s)
+endif()
 
 add_custom_target(tools DEPENDS j8c j8run)

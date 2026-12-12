@@ -243,7 +243,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         const std::string rt = std::string(J8_RUNTIME_DIR) + "/j8rt.c";
-        if (run("gcc -O2 -o '" + output + "' '" + objPath + "' '" + rt + "' -lm -ldl") != 0) {
+        if (run("gcc -O2 -s -Wl,--gc-sections -o '" + output + "' '" + objPath + "' '" + rt + "' -lm -ldl") != 0) {
             std::cerr << "j8c: 链接失败（运行时 " << rt << "）\n";
             return 1;
         }

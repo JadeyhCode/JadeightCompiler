@@ -31,7 +31,7 @@ struct FuncInstance {
     Type* retType = nullptr;
     int paramBytes = 0;
     int localBytes = 0;
-    int userLocalBytes = 0;                      // 不含 64 字节 temp 区
+    int userLocalBytes = 0;                      // 不含 48 字节 temp 区
     int tempBase = 0;                            // temp 槽起始（相对帧基址）
     int retBytes = 0;
     int maxExprDepth = 0;                        // 表达式最大栈深（字节），codegen 填
