@@ -252,7 +252,7 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    // 写 .bc —— ISA v3 模块格式（magic "J3BC"：函数目录 + 连续码流）
+    // 写 .bc —— ISA v4 模块格式（magic "J3BC"：函数目录 + 连续码流）
     {
         jadeight::ModuleImage img;
         img.entryFunc = cg.entryFuncIndex;
