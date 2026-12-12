@@ -95,6 +95,8 @@ private:
     std::map<uint32_t, State> state_;         // 函数内偏移 → 入口状态
     std::set<uint32_t> targets_;              // 需要打标签的偏移
     long frameBytes_ = 0;
+    std::map<long, std::string> slotPtr_;    // 帧偏移 → 独立 alloca（可被 LLVM 提升为寄存器）
+    std::set<long> bannedSlots_;
     uint16_t curFn_ = 0;
 
     void fail(const std::string& msg) { if (err_.empty()) err_ = msg; }
@@ -111,14 +113,16 @@ private:
 
     std::string ld(uint8_t td, long off) {
         const std::string ty = irTy(td);
-        const std::string p = gep(off);
+        auto sp = slotPtr_.find(off);
+        const std::string p = (sp != slotPtr_.end()) ? sp->second : gep(off);
         tmpN_++;
         const std::string v = "%v" + std::to_string(tmpN_);
         fn_ << "  " << v << " = load " << ty << ", ptr " << p << ", align 1\n";
         return v;
     }
     void st(uint8_t td, long off, const std::string& v) {
-        const std::string p = gep(off);
+        auto sp = slotPtr_.find(off);
+        const std::string p = (sp != slotPtr_.end()) ? sp->second : gep(off);
         fn_ << "  store " << irTy(td) << " " << v << ", ptr " << p << ", align 1\n";
     }
     std::string zextToI64(uint8_t td, const std::string& v) {
@@ -161,7 +165,7 @@ private:
     void pushTyped(long absOff, uint8_t td, const std::string& v) { st(td, absOff, v); }
     std::string popTyped(long absOff, uint8_t td) { return ld(td, absOff); }
 
-    std::string reg(uint8_t r) { return "%r" + std::to_string(r & 0x0F); }
+    std::string reg(uint8_t r) { return "%reg" + std::to_string(r & 0x0F); }
 
     void emitHeader() {
         ir_ << "; AOT 产物 —— j8c 从 v3 字节码翻译到 LLVM IR，由 llc -O3 生成本地代码\n";
@@ -306,10 +310,57 @@ private:
         return true;
     }
 
+    // 帧槽提升：sb==0、未被取地址、不是指针槽的固定偏移 → 独立 alloca，
+    // 交给 LLVM 的 mem2reg/SROA 提升成寄存器（AOT 之前整块 [maxSp x i8] 提不动）
+    void planSlots(uint16_t fi) {
+        slotPtr_.clear();
+        bannedSlots_.clear();
+        const ModuleFunc& f = img_.funcs[fi];
+        const uint32_t hdr = f.argSize + f.retSize;
+        for (uint32_t at = f.offset; at < f.offset + f.size;) {
+            const uint8_t* p = img_.code.data() + at;
+            const uint32_t len = instrLen(p);
+            if (p[0] == OP_LEA && p[1] == 0) bannedSlots_.insert(static_cast<long>(rdLE32(p + 2)));
+            if ((p[0] == OP_LOAD || p[0] == OP_STORE) && p[3] == 1) bannedSlots_.insert(static_cast<long>(rdLE32(p + 4)));
+            if (p[0] == OP_MEMCPY) {
+                bannedSlots_.insert(static_cast<long>(uint64_t(rdLE32(p + 2)) | (uint64_t(rdLE32(p + 6)) << 32)));
+                bannedSlots_.insert(static_cast<long>(uint64_t(rdLE32(p + 11)) | (uint64_t(rdLE32(p + 15)) << 32)));
+            }
+            at += len;
+        }
+        // 栈访问偏移：main 的 GET_ADDRS 会在 sp=0 压栈、之后 STACK_ALLOC 的局部槽也从 0 开始，
+        // 同一个数字偏移在不同时刻分别属于「表达式栈」和「帧槽」；提升必须避开被栈用过的偏移。
+        // 同一数字偏移的「栈槽」与「帧槽」共用同一个 alloca（ld/st 都查表），
+        // 因此不需要按时间/用途区分；只要不是取地址/指针槽/MEMCPY 就可提升。
+        // 含 LEA/MEMCPY 的函数保守起见不做提升（取地址/整块拷贝会让「槽」与「内存」两种视图分叉）
+        for (uint32_t at = f.offset; at < f.offset + f.size;) {
+            const uint8_t* q = img_.code.data() + at;
+            if (q[0] == OP_LEA || q[0] == OP_MEMCPY) { slotPtr_.clear(); return; }
+            at += instrLen(q);
+        }
+        for (auto& kv : state_) {
+            const long off = static_cast<long>(kv.first);
+            const uint8_t op = img_.code[off];
+            if (op != OP_LOAD && op != OP_STORE) continue;
+            if (img_.code[off + 3] != 0) continue;               // mode1：槽里是指针
+            const State& st = kv.second;
+            const long sb = st.scopes.empty() ? 0 : st.scopes.back();
+            if (sb != 0) continue;                                // 只在函数自身的帧
+            const long base = static_cast<long>(rdLE32(img_.code.data() + off + 4));
+            if (base < static_cast<long>(hdr)) continue;          // 参数/返回区仍走 %frame（来自 %in 的 memcpy）
+            if (bannedSlots_.count(base)) continue;
+            slotPtr_[base] = "%slot" + std::to_string(base);
+        }
+        if (std::getenv("J8_AOT_DEBUG_SLOTS"))
+            std::fprintf(stderr, "[slots] fn%u hdr=%u promoted=%zu banned=%zu\n",
+                         unsigned(fi), hdr, slotPtr_.size(), bannedSlots_.size());
+    }
+
     // ---------------- 函数发射 ----------------
     bool emitFunction(uint16_t fi) {
         curFn_ = fi;
         if (!analyze(fi)) return false;
+        planSlots(fi);
         const ModuleFunc& f = img_.funcs[fi];
         fn_.str("");
         gepN_ = 0;
@@ -318,11 +369,19 @@ private:
         fn_ << "define void @j8f" << fi << "(ptr %in, ptr %out) {\n";
         fn_ << "entry:\n";
         fn_ << "  %frame = alloca [" << frame << " x i8], align 1\n";
+        for (auto& kv : slotPtr_)
+            fn_ << "  " << kv.second << " = alloca i64, align 8\n";
         // 寄存器在 VM 里是**线程级**的（跨调用保留）：AOT 也用全局数组建模，
         // 否则被调函数看不到调用者的 R9–R13（字符串字面量靠 R12=bcBase）。
         fn_ << "  %regbase = getelementptr [16 x i64], ptr @j8_regs, i64 0\n";
         for (int r = 0; r < 16; ++r)
-            fn_ << "  %r" << r << " = getelementptr i64, ptr %regbase, i64 " << r << "\n";
+            fn_ << "  %gr" << r << " = getelementptr i64, ptr %regbase, i64 " << r << "\n";
+        // 函数内寄存器 = 本地 alloca（mem2reg 提升成 SSA）；只有 CALL/RET 与全局文件同步
+        for (int r = 0; r < 16; ++r) {
+            fn_ << "  %reg" << r << " = alloca i64, align 8\n";
+            fn_ << "  %gin" << r << " = load i64, ptr %gr" << r << ", align 1\n";
+            fn_ << "  store i64 %gin" << r << ", ptr %reg" << r << ", align 1\n";
+        }
         const uint32_t frameHdr = f.argSize + f.retSize;
         if (frameHdr > 0)
             fn_ << "  call void @llvm.memcpy.p0.p0.i64(ptr %frame, ptr %in, i64 " << frameHdr
@@ -388,10 +447,26 @@ private:
                 const std::string in = gep(sp);
                 const std::string out = gep(sp + static_cast<long>(retOff));
                 (void)argOff;
+                // 调用前把本地寄存器写回全局（被调函数要看到 R9/R12 等），调用后按 caller-saved 重新装载
+                for (int r = 0; r < 16; ++r) {
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
+                    fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
+                }
                 fn_ << "  call void @j8f" << idx << "(ptr " << in << ", ptr " << out << ")\n";
+                for (int r = 0; r < 16; ++r) {
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = load i64, ptr %gr" << r << ", align 1\n";
+                    fn_ << "  store i64 " << v << ", ptr %reg" << r << ", align 1\n";
+                }
                 return false;
             }
             case OP_RET: {
+                for (int r = 0; r < 16; ++r) {
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
+                    fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
+                }
                 const ModuleFunc& f = img_.funcs[curFn_];
                 if (f.retSize > 0)
                     fn_ << "  call void @llvm.memcpy.p0.p0.i64(ptr %out, ptr %frame, i64 " << f.retSize
@@ -452,7 +527,8 @@ private:
                 const uint8_t td = p[1], r = p[2], mode = p[3];
                 const uint32_t off = rdLE32(p + 4);
                 const long base = sb + static_cast<long>(off);
-                const std::string addr = gep(base);
+                auto slotIt = slotPtr_.find(base);
+                const std::string addr = (mode == 0 && slotIt != slotPtr_.end()) ? slotIt->second : gep(base);
                 std::string dst = addr;
                 if (mode == 1) {
                     // 槽里存的是指针：以它为目标

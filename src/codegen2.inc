@@ -823,7 +823,12 @@ void CodeGen::emitIncDec(Expr* e, FuncInstance* inst) {
 // ---------------- 调用 ----------------
 int CodeGen::instanceIndex(FuncInstance* fi) {
     auto it = std::find(sema_->instances.begin(), sema_->instances.end(), fi);
-    return it == sema_->instances.end() ? -1 : static_cast<int>(it - sema_->instances.begin());
+    if (it == sema_->instances.end()) return -1;
+    const int idx = static_cast<int>(it - sema_->instances.begin());
+    // 计数遍：记录调用边（instanceIndex 的所有用途都是「要引用这个函数」，多记只会更保守）
+    if (counting_ && curFuncIdx_ >= 0 && static_cast<size_t>(curFuncIdx_) < callEdges_.size())
+        callEdges_[static_cast<size_t>(curFuncIdx_)].insert(idx);
+    return idx;
 }
 
 void CodeGen::callHelper(const std::string& name, int argWidth, FuncInstance* inst) {

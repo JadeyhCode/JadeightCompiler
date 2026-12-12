@@ -169,6 +169,8 @@ void CodeGen::jumpTo(const std::string& target) {
 void CodeGen::measureAll() {
     codeSizes_.clear();
     labelPos_.clear();
+    callEdges_.assign(sema_->instances.size(), {});
+    counting_ = true;
     for (size_t i = 0; i < sema_->instances.size(); ++i) {
         FuncInstance* inst = sema_->instances[i];
         labelPos_.emplace_back();
@@ -177,6 +179,38 @@ void CodeGen::measureAll() {
         codeSizes_.push_back(static_cast<int>(em_.pc));
         inst->maxExprDepth = em_.maxDepth;
     }
+    counting_ = false;
+}
+
+// 按调用图剪掉不可达函数（helper 占 .bc 的大头：hello 3.6 KB 里 ~2.5 KB 是没用到的）
+void CodeGen::pruneUnreachable() {
+    if (anyIndirect_ || callEdges_.size() != sema_->instances.size()) return;
+    const size_t n = sema_->instances.size();
+    std::vector<bool> keep(n, false);
+    std::vector<int> work;
+    auto push = [&](int i) {
+        if (i < 0 || static_cast<size_t>(i) >= n || keep[static_cast<size_t>(i)]) return;
+        keep[static_cast<size_t>(i)] = true; work.push_back(i);
+    };
+    push(mainIndex_);
+    // witness 入口可能被运行时动态派发 → 全部保留
+    for (auto& w : sema_->witnesses)
+        for (auto* fi : w.methodEntries) push(instanceIndex(fi));
+    while (!work.empty()) {
+        const int i = work.back(); work.pop_back();
+        for (int c : callEdges_[static_cast<size_t>(i)]) push(c);
+    }
+    size_t kept = 0;
+    for (bool k : keep) kept += k ? 1 : 0;
+    if (kept == n) return;
+    std::vector<FuncInstance*> next;
+    next.reserve(kept);
+    for (size_t i = 0; i < n; ++i) if (keep[i]) next.push_back(sema_->instances[i]);
+    sema_->instances = std::move(next);
+    mainIndex_ = -1;
+    for (size_t i = 0; i < sema_->instances.size(); ++i)
+        if (sema_->instances[i]->isMain) { mainIndex_ = static_cast<int>(i); break; }
+    measureAll();   // 重新计数（大小/标签按新集合）
 }
 
 void CodeGen::layoutData() {
@@ -365,6 +399,7 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
     }
 
     measureAll();
+    pruneUnreachable();
     if (getenv("J8_DEBUG_LABELS")) {
         for (size_t i = 0; i < labelPos_.size(); ++i) {
             fprintf(stderr, "[labels %zu] %zu entries, first=%s->%d\n", i, labelPos_[i].size(),

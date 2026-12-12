@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -104,6 +105,9 @@ private:
 
     Emitter em_;
     int curFuncIdx_ = 0;
+    bool counting_ = false;
+    bool anyIndirect_ = false;
+    std::vector<std::set<int>> callEdges_;   // 计数遍记录的调用边（含 helper）
     int tryDepth_ = 0;   // 当前 try 嵌套深度（用于"库不可用可能抛异常"的告警）
 
     // ---------------- 实例偏移/尺寸 ----------------
@@ -128,6 +132,7 @@ private:
 
     // ---------------- 内部 ----------------
     void measureAll();
+    void pruneUnreachable();
     void layoutData();
     void assignOffsets();
     void computeStackSizes();
@@ -140,7 +145,11 @@ private:
     void emitPrologue(FuncInstance* inst);
     void emitReturn(FuncInstance* inst);
 
-    void ins(uint8_t op, const std::string& args = "", const std::string& comment = "") { em_.ins(op, args, comment); }
+    void ins(uint8_t op, const std::string& args = "", const std::string& comment = "") {
+        // 间接调用/取函数地址 → 调用图不精确，DCE 时保守保留全部函数
+        if (op == jadeight::OP_CALL_IND || op == jadeight::OP_FUNC_ADDR) anyIndirect_ = true;
+        em_.ins(op, args, comment);
+    }
     void insT(uint8_t op, uint8_t td, const std::string& args = "", const std::string& comment = "") { em_.insT(op, td, args, comment); }
     void insCmp(uint8_t sub, uint8_t td, const std::string& comment = "") { em_.insCmp(sub, td, comment); }
     void insCvt(uint8_t src, uint8_t dst, const std::string& comment = "") { em_.insCvt(src, dst, comment); }
