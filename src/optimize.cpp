@@ -256,6 +256,9 @@ void Optimizer::foldFunctionBody(Stmt* s) {
         if (s->cond) { Expr* _r = foldExpr(s->cond.get()); if (_r != s->cond.get()) s->cond = ExprPtr(_r); };
         foldFunctionBody(s->single.get());
         for (auto& b : s->body) foldFunctionBody(b.get());
+    } else if (s->kind == StmtKind::Try) {
+        foldFunctionBody(s->single.get());
+        foldFunctionBody(s->catchBody.get());
     } else if (s->kind == StmtKind::While || s->kind == StmtKind::DoWhile) {
         if (s->cond) { Expr* _r = foldExpr(s->cond.get()); if (_r != s->cond.get()) s->cond = ExprPtr(_r); };
         foldFunctionBody(s->single.get());
@@ -326,6 +329,9 @@ void Optimizer::propagateStmts(std::vector<StmtPtr>& stmts, std::map<std::string
                 }
                 break;
             }
+            case StmtKind::Try:
+                known.clear();   // try/catch 的走向不确定：保守处理
+                break;
             case StmtKind::If: case StmtKind::While: case StmtKind::DoWhile:
             case StmtKind::For: {
                 // 初始化只执行一次：可用传播后的已知常量折叠
@@ -465,6 +471,16 @@ void Optimizer::dceStmts(std::vector<StmtPtr>& stmts, FuncInstance* inst) {
                         s->single = tmp.empty() ? nullptr : std::move(tmp[0]);
                     }
                     for (auto& b : s->body) dceStmts(b->body, inst);
+                }
+                break;
+            }
+            case StmtKind::Try: {
+                for (StmtPtr* b : {&s->single, &s->catchBody}) {
+                    if (!*b) continue;
+                    std::vector<StmtPtr> tmp;
+                    tmp.push_back(std::move(*b));
+                    dceStmts(tmp, inst);
+                    *b = tmp.empty() ? nullptr : std::move(tmp[0]);
                 }
                 break;
             }

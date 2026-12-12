@@ -114,6 +114,7 @@ Token Lexer::lexIdentOrKeyword() {
         {"null", Tok::KwNull}, {"true", Tok::KwTrue}, {"false", Tok::KwFalse},
         {"ent", Tok::KwEnt}, {"void", Tok::KwVoid}, {"sizeof", Tok::KwSizeof},
         {"world", Tok::KwWorld},
+        {"try", Tok::KwTry}, {"catch", Tok::KwCatch},
     };
     for (const auto& kw : kws) {
         if (s == kw.k) { t.kind = kw.t; break; }

@@ -1,0 +1,24 @@
+// aot.h — 提前编译（AOT）：把 v3 字节码模块翻译成 LLVM IR
+//
+// 与 JIT 的分工：
+//   · JIT（Jadeight2ReWrite/jit.hpp）= 运行期现场编译，copy-and-patch，微秒级；
+//   · AOT（本文件）= 编译期把整个模块变成原生代码，交给 llc -O3 优化并链接成独立可执行文件。
+//
+// 产物：一段文本 IR（.ll）。驱动再用 `llc-14 -O3 -filetype=obj` 出目标文件，
+// 与 runtime/j8rt.c 链接成可执行文件。
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "isa.hpp"
+
+namespace j8 {
+
+// 成功时把 IR 文本写入 ir；失败时把原因写入 err（含不支持的指令/偏移）。
+bool emitAotIR(const jadeight::ModuleImage& img,
+               const std::vector<std::string>& externNames,
+               std::string& ir,
+               std::string& err);
+
+} // namespace j8

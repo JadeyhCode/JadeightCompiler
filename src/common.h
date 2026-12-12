@@ -104,6 +104,7 @@ struct CompileOptions {
     uint32_t stackSize = 0;      // 0 = 自动计算
     uint32_t recursionStackSize = 1048576; // 递归默认栈 1MB（约 1.5 万层深递归）
     std::string externsPath;     // -emit-externs
+    bool portableLibs = false;   // 打了 --bundle-lib/--bundle-url：extern 可能因库不可用抛异常
 };
 
 extern CompileOptions gOpts;

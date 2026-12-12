@@ -21,7 +21,7 @@ enum class Tok {
     KwFn, KwReturn, KwIf, KwElse, KwWhile, KwDo, KwFor, KwBreak, KwContinue,
     KwStruct, KwProtocol, KwImpl, KwComponent, KwSystem, KwExtern,
     KwConst, KwNew, KwDelete, KwNull, KwTrue, KwFalse, KwEnt, KwVoid,
-    KwSizeof, KwWorld,
+    KwSizeof, KwWorld, KwTry, KwCatch,
     Pragma,   // #pragma ...
     Err,
 };

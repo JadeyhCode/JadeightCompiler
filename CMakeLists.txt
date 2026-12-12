@@ -23,9 +23,12 @@ add_executable(j8c
     src/sema.cpp
     src/optimize.cpp
     src/codegen.cpp
+    src/aot.cpp
 )
 target_include_directories(j8c PRIVATE src ${JADEIGHT_ASM_DIR} ${JADEIGHT_VM_DIR})
 target_compile_options(j8c PRIVATE -Wall -Wextra -Wno-unused-parameter)
+# AOT 链接时要用到的 C 运行时源码目录
+target_compile_definitions(j8c PRIVATE J8_RUNTIME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/runtime")
 
 # ---------- j8run：在 ISA v3 VM 上运行 .bc 模块的宿主运行器 ----------
 add_executable(j8run runtime/j8run.cpp)

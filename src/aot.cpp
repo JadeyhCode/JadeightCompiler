@@ -1,0 +1,792 @@
+// aot.cpp — v3 字节码 → LLVM IR（提前编译）
+//
+// 翻译模型（与解释器逐条对应）：
+//   · 每个字节码函数 → 一个原生函数 `void @j8f<idx>(ptr %in, ptr %out)`；
+//     %in 指向调用者帧里的 [retSize+argSize) 区域，%out 是返回值落点。
+//   · 函数自己 alloca 一块 [maxSp x i8] 的帧（align 1），入口把 %in 的
+//     ret+参数 拷进来；RET 时把 ret 区拷回 %out。
+//   · R0..R15 是 16 个 i64 alloca；LOAD/STORE/PUSH/POP 用字节偏移访问帧，
+//     一律 align 1（与 VM 的逐字节读写等价，且允许非对齐偏移）。
+//   · sp 是编译期常量：按 CFG 做数据流分析算出每条指令处的栈高度，
+//     分支汇合处不一致就报错（生成的代码里它们是平衡的）。
+//   · 代码段作为全局常量 @j8_code 嵌进产物，GET_ADDRS 取的是它的地址，
+//     字符串字面量/数据段因此照常可用。
+#include "aot.h"
+
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace j8 {
+namespace {
+
+using namespace jadeight;
+
+constexpr long kSlack = 32;  // 帧尾部余量，防止极端路径超出静态分析
+
+struct State {
+    long sp = 0;
+    std::vector<long> scopes;
+    bool operator==(const State& o) const { return sp == o.sp && scopes == o.scopes; }
+};
+
+const char* irTy(uint8_t td) {
+    if (tdFloat(td)) return tdBytes(td) == 4 ? "float" : "double";
+    switch (tdBytes(td)) {
+        case 1: return "i8";
+        case 2: return "i16";
+        case 4: return "i32";
+        default: return "i64";
+    }
+}
+
+std::string hexEscape(const std::vector<uint8_t>& b) {
+    std::string s;
+    s.reserve(b.size() * 4);
+    for (uint8_t c : b) {
+        if (c >= 32 && c < 127 && c != '"' && c != '\\') {
+            s.push_back(static_cast<char>(c));
+        } else {
+            char buf[8];
+            std::snprintf(buf, sizeof buf, "\\%02X", c);
+            s += buf;
+        }
+    }
+    return s;
+}
+
+class Emitter {
+public:
+    Emitter(const ModuleImage& img, const std::vector<std::string>& ext)
+        : img_(img), ext_(ext) {}
+
+    bool run(std::string& out, std::string& err) {
+        if (getenv("J8_AOT_DUMP")) {
+            std::fprintf(stderr, "[aot] code %zu 字节, funcs=%zu, entry=%u\n", img_.code.size(), img_.funcs.size(), img_.entryFunc);
+            for (size_t i = 0; i < 6 && i < img_.funcs.size(); ++i)
+                std::fprintf(stderr, "[aot] fn%zu off=%u size=%u arg=%u ret=%u\n", i, img_.funcs[i].offset, img_.funcs[i].size, img_.funcs[i].argSize, img_.funcs[i].retSize);
+            std::fprintf(stderr, "[aot] bytes[0..40]:");
+            for (size_t i = 0; i < 40 && i < img_.code.size(); ++i) std::fprintf(stderr, " %02x", img_.code[i]);
+            std::fprintf(stderr, "\n");
+        }
+        if (img_.funcs.empty()) { err = "模块没有函数"; return false; }
+        if (img_.entryFunc >= img_.funcs.size()) { err = "entryFunc 越界"; return false; }
+        emitHeader();
+        for (size_t i = 0; i < img_.funcs.size(); ++i) {
+            if (!emitFunction(static_cast<uint16_t>(i))) { err = err_; return false; }
+            if (!err_.empty()) { err = err_; return false; }
+        }
+        emitMain();
+        out = ir_.str();
+        return true;
+    }
+
+private:
+    const ModuleImage& img_;
+    const std::vector<std::string>& ext_;
+    std::ostringstream ir_;
+    std::string err_;
+    std::ostringstream fn_;
+    std::map<uint32_t, uint32_t> offToLen_;   // 函数内偏移 → 指令长度
+    std::map<uint32_t, State> state_;         // 函数内偏移 → 入口状态
+    std::set<uint32_t> targets_;              // 需要打标签的偏移
+    long frameBytes_ = 0;
+    uint16_t curFn_ = 0;
+
+    void fail(const std::string& msg) { if (err_.empty()) err_ = msg; }
+    long frameSize() const { return frameBytes_ + kSlack; }
+
+    // ---------------- 基本发射 ----------------
+    std::string gep(long off) {
+        fn_ << "  %p" << (gepN_++) << " = getelementptr i8, ptr %frame, i64 " << off << "\n";
+        return "%p" + std::to_string(gepN_ - 1);
+    }
+    int gepN_ = 0;
+    int tmpN_ = 0;
+    std::string tmp() { return "%t" + std::to_string(tmpN_++); }
+
+    std::string ld(uint8_t td, long off) {
+        const std::string ty = irTy(td);
+        const std::string p = gep(off);
+        tmpN_++;
+        const std::string v = "%v" + std::to_string(tmpN_);
+        fn_ << "  " << v << " = load " << ty << ", ptr " << p << ", align 1\n";
+        return v;
+    }
+    void st(uint8_t td, long off, const std::string& v) {
+        const std::string p = gep(off);
+        fn_ << "  store " << irTy(td) << " " << v << ", ptr " << p << ", align 1\n";
+    }
+    std::string zextToI64(uint8_t td, const std::string& v) {
+        const int w = tdBytes(td);
+        if (tdFloat(td)) {
+            if (w == 4) {
+                const std::string i = tmp(); fn_ << "  " << i << " = bitcast float " << v << " to i32\n";
+                const std::string z = tmp(); fn_ << "  " << z << " = zext i32 " << i << " to i64\n";
+                return z;
+            }
+            const std::string i = tmp(); fn_ << "  " << i << " = bitcast double " << v << " to i64\n";
+            return i;
+        }
+        if (w == 8) return v;
+        const std::string z = tmp();
+        fn_ << "  " << z << " = " << (tdSigned(td) ? "sext" : "zext") << " " << irTy(td) << " " << v
+            << " to i64\n";
+        return z;
+    }
+    std::string fromI64(uint8_t td, const std::string& v) {
+        const int w = tdBytes(td);
+        if (tdFloat(td)) {
+            if (w == 4) {
+                const std::string t = tmp(); fn_ << "  " << t << " = trunc i64 " << v << " to i32\n";
+                const std::string f = tmp(); fn_ << "  " << f << " = bitcast i32 " << t << " to float\n";
+                return f;
+            }
+            return tmpAssign("bitcast i64 " + v + " to double");
+        }
+        if (w == 8) return v;
+        return tmpAssign("trunc i64 " + v + " to " + irTy(td));
+    }
+    std::string tmpAssign(const std::string& expr) {
+        const std::string t = tmp();
+        fn_ << "  " << t << " = " << expr << "\n";
+        return t;
+    }
+
+    // 压栈：在 off 处按 td 存值
+    void pushTyped(long absOff, uint8_t td, const std::string& v) { st(td, absOff, v); }
+    std::string popTyped(long absOff, uint8_t td) { return ld(td, absOff); }
+
+    std::string reg(uint8_t r) { return "%r" + std::to_string(r & 0x0F); }
+
+    void emitHeader() {
+        ir_ << "; AOT 产物 —— j8c 从 v3 字节码翻译到 LLVM IR，由 llc -O3 生成本地代码\n";
+        ir_ << "target triple = \"x86_64-pc-linux-gnu\"\n\n";
+        ir_ << "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n";
+        ir_ << "declare void @j8_print(i32, i64)\n";
+        ir_ << "declare ptr @j8_alloc(i64)\n";
+        ir_ << "declare void @j8_free(ptr)\n";
+        ir_ << "declare void @j8_memcpy(i64, i64, i64)\n";
+        ir_ << "declare ptr @j8_dlopen(ptr, i32)\n";
+        ir_ << "declare ptr @j8_dlsym(ptr, ptr)\n";
+        ir_ << "declare i32 @putchar(i32)\n";
+        ir_ << "declare void @abort()\n";
+                ir_ << "declare double @sqrt(double)\n";
+        ir_ << "declare double @log(double)\n\n";
+        // 码流（数据段/字符串字面量都在里面）
+        ir_ << "@j8_regs = global [16 x i64] zeroinitializer\n";
+        ir_ << "@j8_code = private constant [" << img_.code.size() << " x i8] c\""
+            << hexEscape(img_.code) << "\"\n\n";
+    }
+
+    // ---------------- 控制流 / 状态分析 ----------------
+    long stackDelta(uint8_t op, const uint8_t* p, uint8_t& errTd) {
+        errTd = 0;
+        switch (op) {
+            case OP_PUSH_REG: case OP_PUSH_IMM: return tdBytes(p[0]);
+            case OP_POP_REG: return -tdBytes(p[0]);
+            case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_REM:
+                return -static_cast<long>(tdBytes(p[0]));
+            case OP_NEG: case OP_NOT: case OP_SQRT: case OP_LOG: return 0;
+            case OP_SHL: case OP_SHR: case OP_AND: case OP_OR: case OP_XOR:
+                return -static_cast<long>(tdBytes(p[0]));
+            case OP_CMP: return 1 - 2 * static_cast<long>(tdBytes(p[1]));
+            case OP_CVT: return static_cast<long>(tdBytes(p[1])) - static_cast<long>(tdBytes(p[0]));
+            case OP_COUT: return -static_cast<long>(tdBytes(p[0]));
+            case OP_STACK_ALLOC: { uint64_t v = 0; std::memcpy(&v, p, 8); return static_cast<long>(v); }
+            case OP_STACK_MOVE: return -static_cast<long>(rdLE32(p));
+            case OP_LEA: return 8;
+            case OP_GET_ADDRS: return 32;
+            case OP_GET_SYSTEM: return 8;
+            case OP_BRANCH: return -1;
+            default: return 0;
+        }
+    }
+
+    static uint32_t rdLE32(const uint8_t* p) {
+        return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+    }
+    static uint16_t rdLE16(const uint8_t* p) { return uint16_t(p[0]) | (uint16_t(p[1]) << 8); }
+
+    bool analyze(uint16_t fi) {
+        const ModuleFunc& f = img_.funcs[fi];
+        offToLen_.clear();
+        state_.clear();
+        targets_.clear();
+        frameBytes_ = 0;
+        // 1) 指令边界
+        uint32_t at = f.offset;
+        const uint32_t end = f.offset + f.size;
+        while (at < end) {
+            const uint32_t len = instrLen(img_.code.data() + at);
+            if (len == 0 || at + len > end) {
+                err_ = "函数 " + std::to_string(fi) + " 偏移 " + std::to_string(at - f.offset) + "：指令越界";
+                return false;
+            }
+            offToLen_[at] = len;
+            at += len;
+        }
+        // 2) 数据流：sp / 作用域栈
+        std::vector<uint32_t> work = {f.offset};
+        state_[f.offset] = State{0, {}};
+        auto pushState = [&](uint32_t off, const State& s) -> bool {
+            if (offToLen_.find(off) == offToLen_.end()) return true;  // 落到函数尾：结束
+            auto it = state_.find(off);
+            if (it == state_.end()) { state_[off] = s; work.push_back(off); return true; }
+            if (!(it->second == s)) {
+                err_ = "函数 " + std::to_string(fi) + " 偏移 " + std::to_string(off - f.offset) +
+                       "：控制流汇合处栈高度/作用域不一致（AOT 需要静态栈布局）";
+                return false;
+            }
+            return true;
+        };
+        while (!work.empty()) {
+            const uint32_t off = work.back();
+            work.pop_back();
+            const uint8_t* p = img_.code.data() + off;
+            const uint8_t op = p[0];
+            const uint32_t len = offToLen_[off];
+            State s = state_[off];
+            const uint32_t next = off + len;
+            // 栈效果
+            uint8_t unused = 0;
+            if (op != OP_BRANCH) {
+                s.sp += stackDelta(op, p + 1, unused);
+            } else {
+                s.sp -= 1;
+            }
+            if (s.sp > frameBytes_) frameBytes_ = s.sp;
+            // 控制流
+            bool term = false;
+            if (op == OP_JMP) {
+                const uint32_t t = f.offset + rdLE32(p + 1);
+                targets_.insert(t);
+                if (!pushState(t, s)) return false;
+                term = true;
+            } else if (op == OP_BRANCH) {
+                const uint32_t t = f.offset + rdLE32(p + 1);
+                targets_.insert(t);
+                targets_.insert(next);
+                if (!pushState(t, s)) return false;
+                if (!pushState(next, s)) return false;
+                term = true;
+            } else if (op == OP_RET || op == OP_HALT || op == OP_TRAP) {
+                term = true;
+            } else if (op == OP_CALL) {
+                if (!pushState(next, s)) return false;
+                term = true;
+            } else if (op == OP_STACK_INIT || op == OP_SCOPE_PUSH) {
+                if (op == OP_SCOPE_PUSH) s.scopes.push_back(s.sp);
+                if (!pushState(next, s)) return false;
+                term = true;
+            } else if (op == OP_SCOPE_POP) {
+                if (s.scopes.empty()) { err_ = "函数 " + std::to_string(fi) + "：SCOPE_POP 没有对应 SCOPE_PUSH"; return false; }
+                s.sp = s.scopes.back();
+                s.scopes.pop_back();
+                if (s.sp > frameBytes_) frameBytes_ = s.sp;
+                if (!pushState(next, s)) return false;
+                term = true;
+            } else if (op == OP_CALL_IND || op == OP_JMP_IND || op == OP_FUNC_ADDR ||
+                       op == OP_JIT_SUBMIT || op == OP_JIT_COMPILE || op == OP_CALL_NATIVE ||
+                       op == OP_DL_REG || op == OP_DL_CALL || op == OP_TRY_BEGIN || op == OP_THROW ||
+                       op == OP_TRY_END) {
+                err_ = "函数 " + std::to_string(fi) + " 偏移 " + std::to_string(off - f.offset) +
+                       "：指令 " + std::string(opName(op)) + " 暂不支持 AOT（现场编译/JIT 可用）";
+                return false;
+            } else {
+                if (!pushState(next, s)) return false;
+                term = true;
+            }
+            (void)term;
+        }
+        return true;
+    }
+
+    // ---------------- 函数发射 ----------------
+    bool emitFunction(uint16_t fi) {
+        curFn_ = fi;
+        if (!analyze(fi)) return false;
+        const ModuleFunc& f = img_.funcs[fi];
+        fn_.str("");
+        gepN_ = 0;
+        tmpN_ = 0;
+        const long frame = frameSize();
+        fn_ << "define void @j8f" << fi << "(ptr %in, ptr %out) {\n";
+        fn_ << "entry:\n";
+        fn_ << "  %frame = alloca [" << frame << " x i8], align 1\n";
+        // 寄存器在 VM 里是**线程级**的（跨调用保留）：AOT 也用全局数组建模，
+        // 否则被调函数看不到调用者的 R9–R13（字符串字面量靠 R12=bcBase）。
+        fn_ << "  %regbase = getelementptr [16 x i64], ptr @j8_regs, i64 0\n";
+        for (int r = 0; r < 16; ++r)
+            fn_ << "  %r" << r << " = getelementptr i64, ptr %regbase, i64 " << r << "\n";
+        const uint32_t frameHdr = f.argSize + f.retSize;
+        if (frameHdr > 0)
+            fn_ << "  call void @llvm.memcpy.p0.p0.i64(ptr %frame, ptr %in, i64 " << frameHdr
+                << ", i1 false)\n";
+        fn_ << "  br label %L0\n";
+
+        bool prevTerm = false;
+        uint32_t at = f.offset;
+        const uint32_t end = f.offset + f.size;
+        while (at < end) {
+            const uint32_t rel = at - f.offset;
+            const uint32_t len = offToLen_[at];
+            const bool needLabel = (rel == 0) || targets_.count(at) || prevTerm;
+            if (needLabel) {
+                // 上一次没有终结符却要开新块：补一条显式 fallthrough
+                if (!prevTerm && rel != 0) fn_ << "  br label %L" << rel << "\n";
+                fn_ << "L" << rel << ":\n";
+            }
+            const State st = state_[at];
+            fn_ << "  ; @" << rel << " " << opName(img_.code[at]) << " sp=" << st.sp << " sb=" << (st.scopes.empty()?0:st.scopes.back()) << "\n";
+            prevTerm = emitInstr(at, len, st);
+            at += len;
+        }
+        if (!prevTerm) fn_ << "  ret void\n";
+        fn_ << "}\n\n";
+        ir_ << fn_.str();
+        return true;
+    }
+
+    // 返回 true 表示该指令以终结符结束（ret/br/unreachable）
+    bool emitInstr(uint32_t at, uint32_t len, const State& stt) {
+        const uint8_t* p = img_.code.data() + at;
+        const uint8_t op = p[0];
+        const long sb = stt.scopes.empty() ? 0 : stt.scopes.back();
+        const long sp = stt.sp;
+        (void)len;
+        switch (op) {
+            case OP_NOP: return false;
+            case OP_HALT: fn_ << "  ret void\n"; return true;
+            case OP_TRAP: fn_ << "  call void @abort()\n  unreachable\n"; return true;
+            case OP_JMP: {
+                const uint32_t target = img_.funcs[curFn_].offset + rdLE32(p + 1);
+                fn_ << "  br label %L" << (target - img_.funcs[curFn_].offset) << "\n";
+                return true;
+            }
+            case OP_BRANCH: {
+                const uint32_t target = img_.funcs[curFn_].offset + rdLE32(p + 1);
+                const std::string c = ld(TD_U8, sp - 1);
+                const std::string t = tmp();
+                fn_ << "  " << t << " = icmp ne i8 " << c << ", 0\n";
+                fn_ << "  br i1 " << t << ", label %L" << (target - img_.funcs[curFn_].offset)
+                    << ", label %L" << (at + len - img_.funcs[curFn_].offset) << "\n";
+                return true;
+            }
+            case OP_CALL: {
+                const uint16_t idx = rdLE16(p + 1);
+                const uint32_t argOff = rdLE32(p + 3);
+                const uint32_t retOff = rdLE32(p + 7);
+                if (idx >= img_.funcs.size()) { fail("CALL 目标越界"); fn_ << "  ret void\n"; return true; }
+                if (argOff != img_.funcs[idx].retSize)
+                    fail("CALL 的 argBase(" + std::to_string(argOff) + ") 与被调函数 retSize(" +
+                         std::to_string(img_.funcs[idx].retSize) + ") 不一致，AOT 帧拷贝无法对齐");
+                const std::string in = gep(sp);
+                const std::string out = gep(sp + static_cast<long>(retOff));
+                (void)argOff;
+                fn_ << "  call void @j8f" << idx << "(ptr " << in << ", ptr " << out << ")\n";
+                return false;
+            }
+            case OP_RET: {
+                const ModuleFunc& f = img_.funcs[curFn_];
+                if (f.retSize > 0)
+                    fn_ << "  call void @llvm.memcpy.p0.p0.i64(ptr %out, ptr %frame, i64 " << f.retSize
+                        << ", i1 false)\n";
+                fn_ << "  ret void\n";
+                return true;
+            }
+            case OP_STACK_INIT: case OP_STACK_ALLOC: case OP_STACK_MOVE:
+            case OP_SCOPE_PUSH: case OP_SCOPE_POP:
+                return false;
+            case OP_MOVI: {
+                const uint8_t td = p[1], r = p[2];
+                const int w = tdBytes(td);
+                uint64_t v = 0;
+                std::memcpy(&v, p + 3, static_cast<size_t>(w));
+                if (!tdFloat(td) && !tdPtr(td) && tdSigned(td) && w < 8) {
+                    const uint64_t mask = (w == 8) ? ~0ull : ((1ull << (w * 8)) - 1);
+                    const uint64_t sign = 1ull << (w * 8 - 1);
+                    if (v & sign) v |= ~mask;
+                }
+                fn_ << "  store i64 " << v << ", ptr " << reg(r) << ", align 1\n";
+                return false;
+            }
+            case OP_MOV: {
+                const std::string v = tmp();
+                fn_ << "  " << v << " = load i64, ptr " << reg(p[1]) << ", align 1\n";
+                fn_ << "  store i64 " << v << ", ptr " << reg(p[2]) << ", align 1\n";
+                return false;
+            }
+            case OP_PUSH_REG: {
+                const uint8_t td = p[1], r = p[2];
+                const std::string v = tmp();
+                fn_ << "  " << v << " = load i64, ptr " << reg(r) << ", align 1\n";
+                pushTyped(sp, td, fromI64(td, v));
+                return false;
+            }
+            case OP_POP_REG: {
+                const uint8_t td = p[1], r = p[2];
+                const std::string v = popTyped(sp - tdBytes(td), td);
+                const std::string iv = zextToI64(td, v);
+                fn_ << "  store i64 " << iv << ", ptr " << reg(r) << ", align 1\n";
+                return false;
+            }
+            case OP_PUSH_IMM: {
+                const uint8_t td = p[1];
+                const int w = tdBytes(td);
+                uint64_t v = 0;
+                std::memcpy(&v, p + 2, static_cast<size_t>(w));
+                if (!tdFloat(td) && !tdPtr(td) && tdSigned(td) && w < 8) {
+                    const uint64_t mask = (1ull << (w * 8)) - 1;
+                    const uint64_t sign = 1ull << (w * 8 - 1);
+                    if (v & sign) v |= ~mask;
+                }
+                pushTyped(sp, td, fromI64(td, std::to_string(v)));
+                return false;
+            }
+            case OP_LOAD: case OP_STORE: {
+                const uint8_t td = p[1], r = p[2], mode = p[3];
+                const uint32_t off = rdLE32(p + 4);
+                const long base = sb + static_cast<long>(off);
+                const std::string addr = gep(base);
+                std::string dst = addr;
+                if (mode == 1) {
+                    // 槽里存的是指针：以它为目标
+                    const std::string ptrv = tmp();
+                    fn_ << "  " << ptrv << " = load i64, ptr " << addr << ", align 1\n";
+                    dst = tmp();
+                    fn_ << "  " << dst << " = inttoptr i64 " << ptrv << " to ptr\n";
+                }
+                if (op == OP_LOAD) {
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = load " << irTy(td) << ", ptr " << dst << ", align 1\n";
+                    const std::string iv = zextToI64(td, v);
+                    fn_ << "  store i64 " << iv << ", ptr " << reg(r) << ", align 1\n";
+                } else {
+                    const std::string rv = tmp();
+                    fn_ << "  " << rv << " = load i64, ptr " << reg(r) << ", align 1\n";
+                    const std::string sv = fromI64(td, rv);
+                    fn_ << "  store " << irTy(td) << " " << sv << ", ptr " << dst << ", align 1\n";
+                }
+                return false;
+            }
+            case OP_LEA: {
+                const uint8_t mode = p[1];
+                const uint32_t off = rdLE32(p + 2);
+                const std::string addr = gep(sb + static_cast<long>(off));
+                if (mode == 1) {
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = load i64, ptr " << addr << ", align 1\n";
+                    pushTyped(sp, TD_PTR, v);
+                } else {
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = ptrtoint ptr " << addr << " to i64\n";
+                    pushTyped(sp, TD_PTR, fromI64(TD_PTR, v));
+                }
+                return false;
+            }
+            case OP_NEW_HEAP: {
+                const uint32_t off = rdLE32(p + 1);
+                uint64_t size = 0;
+                std::memcpy(&size, p + 5, 8);
+                const std::string ptr = tmp();
+                fn_ << "  " << ptr << " = call ptr @j8_alloc(i64 " << size << ")\n";
+                const std::string iv = tmp();
+                fn_ << "  " << iv << " = ptrtoint ptr " << ptr << " to i64\n";
+                st(TD_PTR, sb + static_cast<long>(off), iv);
+                return false;
+            }
+            case OP_NEW_ARRAY: {
+                uint64_t size = 0;
+                std::memcpy(&size, p + 1, 8);
+                const uint32_t off = rdLE32(p + 9);
+                const std::string ptr = tmp();
+                fn_ << "  " << ptr << " = call ptr @j8_alloc(i64 " << size << ")\n";
+                const std::string iv = tmp();
+                fn_ << "  " << iv << " = ptrtoint ptr " << ptr << " to i64\n";
+                st(TD_PTR, sb + static_cast<long>(off), iv);
+                return false;
+            }
+            case OP_DEL_HEAP: case OP_FREE_ARRAY: {
+                const uint32_t off = rdLE32(p + 1);
+                const std::string v = ld(TD_PTR, sb + static_cast<long>(off));
+                const std::string ptr = tmp();
+                fn_ << "  " << ptr << " = inttoptr i64 " << v << " to ptr\n";
+                fn_ << "  call void @j8_free(ptr " << ptr << ")\n";
+                return false;
+            }
+            case OP_MEMCPY: {
+                const uint8_t dm = p[1];
+                uint64_t dOff = 0, sOff = 0, n = 0;
+                const uint8_t sm = p[10];
+                std::memcpy(&dOff, p + 2, 8);
+                std::memcpy(&sOff, p + 11, 8);
+                std::memcpy(&n, p + 19, 8);
+                auto addrOf = [&](uint8_t mode, uint64_t off) -> std::string {
+                    const std::string a = gep(sb + static_cast<long>(off));
+                    if (mode == 0) {
+                        const std::string v = tmp();
+                        fn_ << "  " << v << " = ptrtoint ptr " << a << " to i64\n";
+                        return v;
+                    }
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = load i64, ptr " << a << ", align 1\n";
+                    return v;
+                };
+                const std::string d = addrOf(dm, dOff);
+                const std::string s2 = addrOf(sm, sOff);
+                fn_ << "  call void @j8_memcpy(i64 " << d << ", i64 " << s2 << ", i64 " << n << ")\n";
+                return false;
+            }
+            case OP_ADD: case OP_SUB: case OP_MUL: case OP_DIV: case OP_REM:
+            case OP_SHL: case OP_SHR: case OP_AND: case OP_OR: case OP_XOR: {
+                const uint8_t td = p[1];
+                const int w = tdBytes(td);
+                const std::string a = popTyped(sp - 2 * w, td);   // 先压的 = 左操作数
+                const std::string b = popTyped(sp - w, td);       // 后压的 = 右操作数
+                std::string r;
+                if (tdFloat(td)) {
+                    const char* opn = nullptr;
+                    switch (op) {
+                        case OP_ADD: opn = "fadd"; break;
+                        case OP_SUB: opn = "fsub"; break;
+                        case OP_MUL: opn = "fmul"; break;
+                        case OP_DIV: opn = "fdiv"; break;
+                        default: fail("浮点不支持该位运算指令"); return false;
+                    }
+                    r = tmp();
+                    fn_ << "  " << r << " = " << opn << " " << irTy(td) << " " << a << ", " << b << "\n";
+                } else {
+                    const bool sgn = tdSigned(td);
+                    std::string opn;
+                    if (op == OP_ADD) opn = "add";
+                    else if (op == OP_SUB) opn = "sub";
+                    else if (op == OP_MUL) opn = "mul";
+                    else if (op == OP_DIV) opn = sgn ? "sdiv" : "udiv";
+                    else if (op == OP_REM) opn = sgn ? "srem" : "urem";
+                    else if (op == OP_AND) opn = "and";
+                    else if (op == OP_OR) opn = "or";
+                    else if (op == OP_XOR) opn = "xor";
+                    else if (op == OP_SHL) {
+                        const std::string m = tmp();
+                        fn_ << "  " << m << " = and " << irTy(td) << " " << b << ", " << (w * 8 - 1) << "\n";
+                        r = tmp();
+                        fn_ << "  " << r << " = shl " << irTy(td) << " " << a << ", " << m << "\n";
+                        pushTyped(sp - 2 * w, td, r);
+                        return false;
+                    } else if (op == OP_SHR) {
+                        const std::string m = tmp();
+                        fn_ << "  " << m << " = and " << irTy(td) << " " << b << ", " << (w * 8 - 1) << "\n";
+                        r = tmp();
+                        fn_ << "  " << r << " = " << (sgn ? "ashr" : "lshr") << " " << irTy(td) << " "
+                            << a << ", " << m << "\n";
+                        pushTyped(sp - 2 * w, td, r);
+                        return false;
+                    }
+                    r = tmp();
+                    fn_ << "  " << r << " = " << opn << " " << irTy(td) << " " << a << ", " << b << "\n";
+                }
+                pushTyped(sp - 2 * w, td, r);
+                return false;
+            }
+            case OP_NEG: {
+                const uint8_t td = p[1];
+                const int w = tdBytes(td);
+                const std::string a = popTyped(sp - w, td);
+                std::string r;
+                if (tdFloat(td)) {
+                    r = tmp();
+                    fn_ << "  " << r << " = fneg " << irTy(td) << " " << a << "\n";
+                } else {
+                    r = tmp();
+                    fn_ << "  " << r << " = sub " << irTy(td) << " 0, " << a << "\n";
+                }
+                pushTyped(sp - w, td, r);   // 一元：只弹了一个操作数
+                return false;
+            }
+            case OP_NOT: {
+                const uint8_t td = p[1];
+                const int w = tdBytes(td);
+                const std::string a = popTyped(sp - w, td);
+                const std::string r = tmp();
+                fn_ << "  " << r << " = xor " << irTy(td) << " " << a << ", " << (w == 8 ? (long long)-1 : ((1ll << (w * 8)) - 1)) << "\n";
+                pushTyped(sp - w, td, r);   // 一元：只弹了一个操作数
+                return false;
+            }
+            case OP_CMP: {
+                const uint8_t sub = p[1], td = p[2];
+                const int w = tdBytes(td);
+                const std::string a = popTyped(sp - 2 * w, td);   // 先压的 = 左操作数
+                const std::string b = popTyped(sp - w, td);       // 后压的 = 右操作数
+                std::string c;
+                if (tdFloat(td)) {
+                    const char* opn = sub == CMP_LT ? "olt" : sub == CMP_LE ? "ole" : sub == CMP_EQ ? "oeq"
+                                   : sub == CMP_NE ? "one" : sub == CMP_GT ? "ogt" : "oge";
+                    const std::string tmpc = tmp();
+                    fn_ << "  " << tmpc << " = fcmp " << opn << " " << irTy(td) << " " << a << ", " << b << "\n";
+                    const std::string z = tmp();
+                    fn_ << "  " << z << " = zext i1 " << tmpc << " to i8\n";
+                    c = z;
+                } else {
+                    const bool sgn = tdSigned(td);
+                    const char* opn = sub == CMP_LT ? (sgn ? "slt" : "ult")
+                                   : sub == CMP_LE ? (sgn ? "sle" : "ule")
+                                   : sub == CMP_EQ ? "eq"
+                                   : sub == CMP_NE ? "ne"
+                                   : sub == CMP_GT ? (sgn ? "sgt" : "ugt")
+                                   : (sgn ? "sge" : "uge");
+                    const std::string tmpc = tmp();
+                    fn_ << "  " << tmpc << " = icmp " << opn << " " << irTy(td) << " " << a << ", " << b << "\n";
+                    const std::string z = tmp();
+                    fn_ << "  " << z << " = zext i1 " << tmpc << " to i8\n";
+                    c = z;
+                }
+                st(TD_U8, sp - 2 * w, c);
+                return false;
+            }
+            case OP_CVT: {
+                const uint8_t src = p[1], dst = p[2];
+                const int sw = tdBytes(src);
+                const std::string v = popTyped(sp - sw, src);
+                std::string r;
+                if (!tdFloat(src) && !tdFloat(dst)) {
+                    // 先按源符号性扩到 i64，再截到目标宽度
+                    r = fromI64(dst, zextToI64(src, v));
+                } else if (!tdFloat(src) && tdFloat(dst)) {
+                    r = tmp();
+                    fn_ << "  " << r << " = " << (tdSigned(src) ? "sitofp" : "uitofp") << " " << irTy(src)
+                        << " " << v << " to " << irTy(dst) << "\n";
+                } else if (tdFloat(src) && !tdFloat(dst)) {
+                    r = tmp();
+                    fn_ << "  " << r << " = " << (tdSigned(dst) ? "fptosi" : "fptoui") << " " << irTy(src)
+                        << " " << v << " to " << irTy(dst) << "\n";
+                } else if (tdBytes(dst) > tdBytes(src)) {
+                    r = tmp();
+                    fn_ << "  " << r << " = fpext " << irTy(src) << " " << v << " to " << irTy(dst) << "\n";
+                } else if (tdBytes(dst) < tdBytes(src)) {
+                    r = tmp();
+                    fn_ << "  " << r << " = fptrunc " << irTy(src) << " " << v << " to " << irTy(dst) << "\n";
+                } else {
+                    r = v;   // f32→f32（同宽浮点）：原样
+                }
+                pushTyped(sp - sw, dst, r);
+                return false;
+            }
+            case OP_SQRT: case OP_LOG: {
+                const uint8_t td = p[1];
+                const int w = tdBytes(td);
+                const std::string v = popTyped(sp - w, td);
+                std::string d = v;
+                if (tdBytes(td) == 4) d = tmpAssign("fpext float " + v + " to double");
+                const std::string r = tmp();
+                fn_ << "  " << r << " = call double @" << (op == OP_SQRT ? "sqrt" : "log") << "(double " << d << ")\n";
+                pushTyped(sp - w, TD_F64, r);
+                return false;
+            }
+            case OP_COUT: {
+                const uint8_t td = p[1];
+                const int w = tdBytes(td);
+                const std::string v = popTyped(sp - w, td);
+                const std::string iv = zextToI64(td, v);
+                fn_ << "  call void @j8_print(i32 " << unsigned(td) << ", i64 " << iv << ")\n";
+                return false;
+            }
+            case OP_GET_SYSTEM: {
+                pushTyped(sp, TD_U64, std::to_string(65537));
+                return false;
+            }
+            case OP_GET_ADDRS: {
+                const std::string base = tmpAssign("ptrtoint ptr @j8_code to i64");
+                pushTyped(sp, TD_U64, base);
+                pushTyped(sp + 8, TD_U64, std::to_string(0));
+                pushTyped(sp + 16, TD_U64, std::to_string(0));
+                pushTyped(sp + 24, TD_U64, std::to_string(0));
+                return false;
+            }
+            case OP_EXTERN_CALL: {
+                const uint8_t idx = p[1];
+                const uint32_t argOff = rdLE32(p + 2);
+                const uint32_t retOff = rdLE32(p + 6);
+                const long ab = sb + static_cast<long>(argOff);
+                const long rb = sb + static_cast<long>(retOff);
+                const std::string name = idx < ext_.size() ? ext_[idx] : "";
+                if (name == "malloc") {
+                    const std::string sz = ld(TD_U64, ab);
+                    const std::string ptr = tmp();
+                    fn_ << "  " << ptr << " = call ptr @j8_alloc(i64 " << sz << ")\n";
+                    const std::string iv = tmp();
+                    fn_ << "  " << iv << " = ptrtoint ptr " << ptr << " to i64\n";
+                    st(TD_PTR, rb, iv);
+                } else if (name == "free") {
+                    const std::string pv = ld(TD_PTR, ab);
+                    const std::string ptr = tmp();
+                    fn_ << "  " << ptr << " = inttoptr i64 " << pv << " to ptr\n";
+                    fn_ << "  call void @j8_free(ptr " << ptr << ")\n";
+                } else if (name == "memcpy") {
+                    const std::string d = ld(TD_PTR, ab);
+                    const std::string s2 = ld(TD_PTR, ab + 8);
+                    const std::string n = ld(TD_U64, ab + 16);
+                    fn_ << "  call void @j8_memcpy(i64 " << d << ", i64 " << s2 << ", i64 " << n << ")\n";
+                } else if (name == "dlopen") {
+                    const std::string pv = ld(TD_PTR, ab);
+                    const std::string fl = ld(TD_U32, ab + 8);
+                    const std::string ptr = tmp();
+                    fn_ << "  " << ptr << " = inttoptr i64 " << pv << " to ptr\n";
+                    const std::string fl32 = fromI64(TD_U32, fl);
+                    const std::string r = tmp();
+                    fn_ << "  " << r << " = call ptr @j8_dlopen(ptr " << ptr << ", i32 " << fl32 << ")\n";
+                    const std::string iv = tmp();
+                    fn_ << "  " << iv << " = ptrtoint ptr " << r << " to i64\n";
+                    st(TD_PTR, rb, iv);
+                } else if (name == "dlsym") {
+                    const std::string h = ld(TD_PTR, ab);
+                    const std::string s2 = ld(TD_PTR, ab + 8);
+                    const std::string hp = tmp(), sp2 = tmp();
+                    fn_ << "  " << hp << " = inttoptr i64 " << h << " to ptr\n";
+                    fn_ << "  " << sp2 << " = inttoptr i64 " << s2 << " to ptr\n";
+                    const std::string r = tmp();
+                    fn_ << "  " << r << " = call ptr @j8_dlsym(ptr " << hp << ", ptr " << sp2 << ")\n";
+                    const std::string iv = tmp();
+                    fn_ << "  " << iv << " = ptrtoint ptr " << r << " to i64\n";
+                    st(TD_PTR, rb, iv);
+                } else {
+                    fail("AOT v1 不支持 extern '" + name + "'（只支持 malloc/free/memcpy/dlopen/dlsym）");
+                    fn_ << "  ret void\n";
+                    return true;
+                }
+                return false;
+            }
+            default:
+                fail("AOT 暂不支持指令 " + std::string(opName(op)));
+                fn_ << "  ret void\n";
+                return true;
+        }
+    }
+
+    void emitMain() {
+        const uint16_t e = static_cast<uint16_t>(img_.entryFunc);
+        // 入口帧大小：重跑一次分析拿 frameBytes_
+        const long save = frameBytes_;
+        (void)save;
+        ir_ << "define i32 @main() {\n";
+        ir_ << "entry:\n";
+        ir_ << "  %buf = alloca [1024 x i8], align 1\n";
+        ir_ << "  call void @j8f" << e << "(ptr %buf, ptr %buf)\n";
+        ir_ << "  ret i32 0\n";
+        ir_ << "}\n";
+    }
+};
+
+}  // namespace
+
+bool emitAotIR(const ModuleImage& img, const std::vector<std::string>& externNames,
+               std::string& ir, std::string& err) {
+    Emitter e(img, externNames);
+    return e.run(ir, err);
+}
+
+}  // namespace j8

@@ -97,6 +97,7 @@ struct Expr {
 // ---------------- 语句 ----------------
 enum class StmtKind {
     Block, ExprStmt, If, While, DoWhile, For, Break, Continue, Return, VarDecl, Empty,
+    Try,   // try <single> catch <catchBody>：运行期错误跳进 catch
 };
 
 struct VarDeclStmt {
@@ -115,7 +116,8 @@ struct Stmt {
     StmtKind kind;
     SourceLoc loc;
     std::vector<StmtPtr> body;          // Block / If(子语句用 single)
-    StmtPtr single;                     // If/While/DoWhile/For 的单语句体
+    StmtPtr single;                     // If/While/DoWhile/For 的单语句体；Try 的 try 体
+    StmtPtr catchBody;                  // Try 的 catch 体（nullptr 表示空体）
     ExprPtr cond;                       // If/While/For
     ExprPtr init;                       // For 的初始化表达式（或 VarDecl 存 varDecl）
     std::unique_ptr<VarDeclStmt> forVar; // For 的声明式初始化

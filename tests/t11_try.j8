@@ -1,0 +1,27 @@
+// t11_try.j8 — try/catch：整数除零抛异常、跨函数展开、正常路径不受影响
+u32 risky(u32 d) {
+    return 100 / d;
+}
+void main() {
+    try {
+        print(risky(0));
+        printc('X');
+    } catch {
+        printc('A');
+    }
+    printc('\n');
+    try {
+        print(risky(4));
+    } catch {
+        printc('B');
+    }
+    printc('\n');
+    u32 ok = 0;
+    try {
+        ok = risky(2);
+    } catch {
+        ok = 0;
+    }
+    print(ok);
+    printc('\n');
+}

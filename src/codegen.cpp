@@ -1,6 +1,8 @@
 // codegen.cpp — J8 代码生成实现
 #include "codegen.h"
 
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -11,7 +13,7 @@ namespace j8 {
 
 using namespace jadeight;
 
-std::string CodeGen::Emitter::nameOf(uint8_t op) { return std::string(jadeight::opName(op)); }
+std::string_view CodeGen::Emitter::nameOf(uint8_t op) { return jadeight::opName(op); }
 
 // ==================== opcode 选择 ====================
 // VmNum 定义于 common.h
@@ -408,6 +410,8 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
     emitDataSection(asmText);
 
     // 汇编（纯字节码，无头部；函数目录从 asmblr.funcs 取）
+    const bool prof = getenv("J8C_PROFILE") != nullptr;
+    auto t0 = std::chrono::steady_clock::now();
     Assembler asmblr;
     asmblr.pureBinary = true;
     uint32_t as_, rs, en;
@@ -420,6 +424,11 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
         }
         Diag::error({0, 0}, "internal assembler failed: " + asmblr.error);
         return false;
+    }
+    if (prof) {
+        auto t1 = std::chrono::steady_clock::now();
+        auto us = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();
+        std::fprintf(stderr, "[j8c]   assemble    %6lld us\n", static_cast<long long>(us));
     }
     // 校验尺寸与预测一致（偏移正确性的强保证）
     int expect = dataStart_ + dataCursor_;
@@ -614,6 +623,21 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
                 label(lThen);
                 if (s->single) emitStmt(s->single.get(), inst);
             }
+            label(lEnd);
+            break;
+        }
+        case StmtKind::Try: {
+            // TRY_BEGIN 压处理器；正常走完 TRY_END 后跳过 catch；出错时 VM 展开到 lCatch
+            std::string lCatch = newLabel("catch");
+            std::string lEnd = newLabel("tryend");
+            em_.ins(jadeight::OP_TRY_BEGIN, lCatch, "try");
+            ++tryDepth_;
+            if (s->single) emitStmt(s->single.get(), inst);
+            --tryDepth_;
+            em_.ins(jadeight::OP_TRY_END, "", "try 正常结束");
+            jumpTo(lEnd);
+            label(lCatch);
+            if (s->catchBody) emitStmt(s->catchBody.get(), inst);
             label(lEnd);
             break;
         }

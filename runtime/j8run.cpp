@@ -18,7 +18,13 @@
 #include <cstring>
 #include <deque>
 #include <dlfcn.h>
+#include <filesystem>
+#include <set>
 #include <fstream>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "bundle.hpp"
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -118,10 +124,6 @@ static void registerExterns(const vector<ExternSig>& sigs, const vector<string>&
                 if (fn) break;
             }
         }
-        if (!fn) {
-            cerr << "j8run: extern[" << idx << "] '" << s.name << "' not found\n";
-            continue;
-        }
         ffi_type* rtype = ffiType(s.ret);
         vector<ffi_type*> atypes;
         bool ok = (rtype != nullptr);
@@ -141,7 +143,9 @@ static void registerExterns(const vector<ExternSig>& sigs, const vector<string>&
         }
         g_argTypeSets.push_back(std::move(atypes));   // 在 cif 之前存活（cif->arg_types 指向它）
         externFn[idx] = { &cif, fn };
-        cout << "j8run: registered extern[" << idx << "] " << s.name << "\n";
+        if (getenv("J8RUN_VERBOSE"))
+            cerr << "j8run: extern[" << idx << "] " << s.name
+                 << (fn ? " 已注册" : " 未找到实现（调用时会抛异常）") << "\n";
     }
 }
 
@@ -163,6 +167,135 @@ static void registerHostExterns() {
             break;
         }
     }
+}
+
+// ---------------- 可移植产物：多平台库选择 / 下载兜底 ----------------
+static string libCacheDir() {
+    const char* xdg = getenv("XDG_CACHE_HOME");
+    string base = (xdg && *xdg) ? xdg : "";
+    if (base.empty()) {
+        const char* home = getenv("HOME");
+        base = home ? string(home) + "/.cache" : "/tmp";
+    }
+    string dir = base + "/jadeight/libs";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+static string safeName(const string& s) {
+    string o;
+    for (char c : s) o += (isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-') ? c : '_';
+    while (o.find("..") != string::npos) o.replace(o.find(".."), 2, "__");
+    return o.empty() ? "lib" : o;
+}
+
+// 原子落盘：先写临时文件再 rename。关键：绝不能 truncate 一个**已经被 dlopen 映射**的
+// .so —— 那会让已映射的页失效，下一次调用直接段错误。
+static bool writeAll(const string& path, const vector<uint8_t>& data) {
+    const string tmp = path + ".tmp." + std::to_string(static_cast<long>(getpid()));
+    {
+        ofstream f(tmp, ios::binary | ios::trunc);
+        if (!f) return false;
+        f.write(reinterpret_cast<const char*>(data.data()), static_cast<streamsize>(data.size()));
+        if (!f.good()) { f.close(); std::filesystem::remove(tmp); return false; }
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) { std::filesystem::remove(tmp); return false; }
+    return true;
+}
+
+static bool sameBytes(const string& path, const vector<uint8_t>& data) {
+    ifstream f(path, ios::binary | ios::ate);
+    if (!f) return false;
+    if (static_cast<size_t>(f.tellg()) != data.size()) return false;
+    f.seekg(0);
+    vector<uint8_t> cur(data.size());
+    f.read(reinterpret_cast<char*>(cur.data()), static_cast<streamsize>(cur.size()));
+    return std::memcmp(cur.data(), data.data(), data.size()) == 0;
+}
+
+static std::set<string> g_loadedLibs;   // 同一进程里同一个库只 dlopen 一次
+
+static bool runCmd(const char* prog, const vector<string>& args) {
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        vector<char*> av;
+        av.push_back(const_cast<char*>(prog));
+        for (const auto& a : args) av.push_back(const_cast<char*>(a.c_str()));
+        av.push_back(nullptr);
+        execvp(prog, av.data());
+        _exit(127);
+    }
+    int st = 0;
+    if (waitpid(pid, &st, 0) < 0) return false;
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+// 只允许 http(s)：下载地址来自产物作者，仍不放开 file:// 之类的本地读
+static bool downloadTo(const string& url, const string& out) {
+    if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) {
+        cerr << "j8run: 拒绝非 http(s) 下载地址: " << url << "\n";
+        return false;
+    }
+    cerr << "j8run: 下载 " << url << " ...\n";
+    if (runCmd("curl", {"-fsSL", "--connect-timeout", "10", "--max-time", "120", "-o", out, url})) return true;
+    return runCmd("wget", {"-q", "-O", out, url});
+}
+
+struct BundleResolve {
+    vector<string> loaded;     // 成功加载的库路径
+    vector<string> unresolved; // 解析失败的库组
+};
+
+static BundleResolve resolveBundleLibs(const jadeight::BundleImage& b) {
+    BundleResolve r;
+    const string tag = jadeight::hostLibTag();
+    const string dir = libCacheDir();
+    for (const auto& name : b.require) {
+        bool done = false;
+        // 1) 产物里带的、与本机标签完全匹配的那一份（any 兜底）
+        for (int pass = 0; pass < 2 && !done; ++pass) {
+            const char* want = pass == 0 ? tag.c_str() : "any";
+            for (const auto& l : b.libs) {
+                if (l.name != name || l.tag != want) continue;
+                const string path = dir + "/" + safeName(name) + "-" + safeName(l.tag) + "-" + safeName(l.soname);
+                if (g_loadedLibs.count(path)) { r.loaded.push_back(path); done = true; break; }
+                if (!sameBytes(path, l.data) && !writeAll(path, l.data)) continue;
+                void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
+                if (!h) { cerr << "j8run: 内嵌库加载失败 " << path << ": " << dlerror() << "\n"; continue; }
+                g_handles.push_back(h);
+                g_loadedLibs.insert(path);
+                r.loaded.push_back(path);
+                cerr << "j8run: 使用内嵌库 " << name << " [" << l.tag << "] → " << path << "\n";
+                done = true;
+                break;
+            }
+        }
+        if (done) continue;
+        // 2) 按地址下载（同平台优先，any 兜底）
+        for (int pass = 0; pass < 2 && !done; ++pass) {
+            const char* want = pass == 0 ? tag.c_str() : "any";
+            for (const auto& u : b.urls) {
+                if (u.name != name || u.tag != want) continue;
+                const string base = u.url.substr(u.url.find_last_of('/') + 1);
+                const string path = dir + "/" + safeName(name) + "-" + safeName(u.tag) + "-" + safeName(base);
+                if (!downloadTo(u.url, path)) { cerr << "j8run: 下载失败: " << u.url << "\n"; continue; }
+                void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
+                if (!h) { cerr << "j8run: 下载的库不能加载 " << path << ": " << dlerror() << "\n"; continue; }
+                g_handles.push_back(h);
+                g_loadedLibs.insert(path);
+                r.loaded.push_back(path);
+                cerr << "j8run: 下载并加载 " << name << " → " << path << "\n";
+                done = true;
+                break;
+            }
+        }
+        if (!done) r.unresolved.push_back(name);
+    }
+    return r;
 }
 
 // ---------------- 主入口 ----------------
@@ -188,14 +321,47 @@ int main(int argc, char* argv[]) {
         return 2;
     }
 
+    // 输入可以是 v3 模块，也可以是可移植产物 .j8x（模块 + 多平台库 + 下载地址）
+    vector<uint8_t> inBytes;
+    {
+        ifstream f(bcPath, ios::binary);
+        if (!f) { cerr << "j8run: cannot open " << bcPath << "\n"; return 1; }
+        inBytes.assign(istreambuf_iterator<char>(f), istreambuf_iterator<char>());
+    }
+    jadeight::BundleImage bundle;
+    const bool isBundle = jadeight::BundleImage::looksLikeBundle(inBytes.data(), inBytes.size());
+    vector<string> unresolvedGroups;
+    if (isBundle) {
+        if (!bundle.deserialize(inBytes.data(), inBytes.size())) {
+            cerr << "j8run: 可移植产物解析失败: " << bcPath << "\n";
+            return 1;
+        }
+        BundleResolve res = resolveBundleLibs(bundle);
+        for (const auto& p : res.loaded) libs.push_back(p);
+        unresolvedGroups = res.unresolved;
+        if (getenv("J8RUN_VERBOSE"))
+            cerr << "j8run: 产物含 " << bundle.libs.size() << " 个内嵌库 / "
+                 << bundle.urls.size() << " 个下载地址 / " << bundle.require.size() << " 个必需库组\n";
+    }
+
     registerHostExterns();
     if (!manifestPath.empty()) registerExterns(parseManifest(manifestPath), libs);
 
     VM vm;
-    if (!vm.module.loadFromFile(bcPath.c_str())) {
+    bool loaded = false;
+    if (isBundle) {
+        jadeight::ModuleImage img;
+        loaded = img.deserialize(bundle.module.data(), bundle.module.size()) && vm.module.loadImage(img);
+    } else {
+        loaded = vm.module.loadFromFile(bcPath.c_str());
+    }
+    if (!loaded) {
         cerr << "j8run: cannot load v3 module: " << bcPath << "\n";
         return 1;
     }
+    for (const auto& g : unresolvedGroups)
+        cerr << "j8run: 库组 '" << g << "' 未解析（本平台无匹配构建，且下载全部失败）："
+                "调用其 extern 时会抛异常，程序可以 try/catch 处理\n";
 
     // 首行 banner 走 stdout：tests/run_tests.sh 用 `tail -n +2` 丢掉它
     cout << "===== j8run: " << bcPath << " =====" << endl;

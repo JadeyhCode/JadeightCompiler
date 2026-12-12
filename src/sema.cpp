@@ -996,6 +996,11 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             for (auto& st : s->body) checkStmt(st.get(), inst, retType);
             break;
         }
+        case StmtKind::Try: {
+            checkStmt(s->single.get(), inst, retType);
+            checkStmt(s->catchBody.get(), inst, retType);
+            break;
+        }
         case StmtKind::While: case StmtKind::DoWhile: {
             checkExpr(s->cond.get(), inst);
             checkStmt(s->single.get(), inst, retType);

@@ -23,6 +23,7 @@ public:
     // v3 模块：汇编产出的函数目录 + 入口函数下标（driver 直接写 .bc 用）
     std::vector<jadeight::ModuleFunc> moduleFuncs;
     uint32_t entryFuncIndex = 0;
+    int dataStart() const { return dataStart_; }   // 数据段起点（最后一个"函数"其实是数据）
 
 private:
     Sema* sema_;
@@ -42,10 +43,17 @@ private:
         }
         void ins(uint8_t op, const std::string& args = "", const std::string& comment = "") {
             pc += static_cast<int>(jadeight::opLenFixed(op));
-            if (!counting) {
-                *out += nameOf(op) + (args.empty() ? "" : " " + args) +
-                        (comment.empty() ? "" : " ; " + comment) + "\n";
-            }
+            if (!counting) writeIns(op, {}, args, comment);
+        }
+        // 拼一行：直接 append，避免每行堆 std::string 临时量
+        void writeIns(uint8_t op, std::string_view tdPart,
+                      const std::string& args, const std::string& comment) {
+            auto& o = *out;
+            o.append(nameOf(op));
+            if (!tdPart.empty()) { o.push_back(' '); o.append(tdPart); }
+            if (!args.empty()) { o.push_back(' '); o.append(args); }
+            if (!comment.empty()) { o.append(" ; "); o.append(comment); }
+            o.push_back('\n');
         }
         // ISA v3：类型是操作数（TypeDesc）。MOVI/PUSH_IMM 的长度还要加立即数宽度。
         void insT(uint8_t op, uint8_t td, const std::string& args = "", const std::string& comment = "") {
@@ -53,19 +61,16 @@ private:
             if (op == jadeight::OP_MOVI || op == jadeight::OP_PUSH_IMM)
                 len += jadeight::tdBytes(td);
             pc += len;
-            if (!counting) {
-                *out += nameOf(op) + " " + std::string(jadeight::tdName(td)) +
-                        (args.empty() ? "" : " " + args) +
-                        (comment.empty() ? "" : " ; " + comment) + "\n";
-            }
+            if (!counting) writeIns(op, jadeight::tdName(td), args, comment);
         }
         // ISA v3 的 CVT 同时带源/目标类型
         void insCvt(uint8_t src, uint8_t dst, const std::string& comment = "") {
             pc += 3;
             if (!counting) {
-                *out += "CVT " + std::string(jadeight::tdName(src)) + ", " +
-                        std::string(jadeight::tdName(dst)) +
-                        (comment.empty() ? "" : " ; " + comment) + "\n";
+                std::string a(jadeight::tdName(src));
+                a += ", ";
+                a += jadeight::tdName(dst);
+                writeIns(jadeight::OP_CVT, a, {}, comment);
             }
         }
         // ISA v3 的 OP_CMP 带一个子操作（LT/LE/EQ/NE/GT/GE）
@@ -73,8 +78,10 @@ private:
             static const char* names[] = {"LT", "LE", "EQ", "NE", "GT", "GE"};
             pc += 3;
             if (!counting) {
-                *out += "CMP " + std::string(names[sub & 7]) + " " + std::string(jadeight::tdName(td)) +
-                        (comment.empty() ? "" : " ; " + comment) + "\n";
+                std::string a(names[sub & 7]);
+                a.push_back(' ');
+                a += jadeight::tdName(td);
+                writeIns(jadeight::OP_CMP, a, {}, comment);
             }
         }
         void label(const std::string& name) {
@@ -92,11 +99,12 @@ private:
         void popD(int w) { depth -= w; }
         void beginStmt() { depth = 0; }
 
-        static std::string nameOf(uint8_t op);
+        static std::string_view nameOf(uint8_t op);
     };
 
     Emitter em_;
     int curFuncIdx_ = 0;
+    int tryDepth_ = 0;   // 当前 try 嵌套深度（用于"库不可用可能抛异常"的告警）
 
     // ---------------- 实例偏移/尺寸 ----------------
     std::vector<int> codeSizes_;

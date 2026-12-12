@@ -380,6 +380,7 @@ StmtPtr Parser::parseStmt() {
     const Token& t = peek();
     if (t.kind == Tok::LBrace) return parseBlock();
     if (t.kind == Tok::KwIf) return parseIf();
+    if (t.kind == Tok::KwTry) return parseTry();
     if (t.kind == Tok::KwWhile) return parseWhile();
     if (t.kind == Tok::KwDo) return parseDoWhile();
     if (t.kind == Tok::KwFor) return parseFor();
@@ -450,6 +451,15 @@ StmtPtr Parser::parseIf() {
             s->body.push_back(std::move(blk));
         }
     }
+    return s;
+}
+
+StmtPtr Parser::parseTry() {
+    auto s = std::make_unique<Stmt>(StmtKind::Try, next().loc); // try
+    s->single = parseStmt();
+    if (!s->single) return nullptr;
+    if (!expect(Tok::KwCatch, "'catch'")) return nullptr;
+    s->catchBody = parseStmt();
     return s;
 }
 

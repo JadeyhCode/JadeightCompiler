@@ -684,6 +684,24 @@ void CodeGen::coerceOnStack(Type* from, Type* to, FuncInstance* inst) {
 // ---------------- 赋值 / 复合赋值 / ++-- ----------------
 void CodeGen::emitAssign(Expr* e, FuncInstance* inst) {
     Type* t = e->type;
+    // 标量局部变量直接 STORE mode0：
+    // 旧路径是 LEA &x → 求值 → 指针临时槽 → STORE mode1（5 条指令 + 一个指针临时），
+    // 对普通标量赋值纯属绕路；直写同时让 JIT 的循环寄存器分配能认领这个槽。
+    if (e->lhs && e->lhs->kind == ExprKind::VarRef) {
+        VarSlot* vs = findSlot(inst, e->lhs->name);
+        if (vs && !vs->isArray && !t->isStruct() && t->kind != TypeKind::Exist &&
+            t->kind != TypeKind::Void && !(vs->isParam && t->kind == TypeKind::Ptr)) {
+            const int w = typeWidth(t);
+            if (w > 0) {
+                emitExpr(e->rhs.get(), inst);
+                coerceOnStack(e->rhs->type, t, inst);
+                popReg(0, w);
+                storeSlot(0, w, vs->offset);
+                pushReg(0, w);            // 赋值表达式的值
+                return;
+            }
+        }
+    }
     emitAddress(e->lhs.get(), inst);       // [addr]
     emitExpr(e->rhs.get(), inst);          // [addr][value]
     coerceOnStack(e->rhs->type, t, inst);
@@ -1090,6 +1108,12 @@ void CodeGen::emitExternCall(Expr* e, FuncInstance* inst) {
     ResolvedCall* rc = e->resolved;
     int idx = rc ? rc->externIndex : 0;
     Decl* d = sema_->externs[idx];
+    // 可移植产物里的库可能整组不可用（没有匹配的平台构建、下载也失败）→ 运行期抛异常。
+    // 这里不在 try 里就提示一句，但仍然照常编译（用户要的就是"提示但通过"）。
+    if (gOpts.portableLibs && tryDepth_ == 0 && !em_.counting) {
+        Diag::warn(e->loc, "extern '" + d->name + "' 来自可移植库：库不可用时会抛异常，"
+                           "此处不在 try/catch 中（仍然编译）");
+    }
     int argBytes = 0;
     std::vector<Type*> argTypes;
     for (auto& tn : d->externTypes) argTypes.push_back(sema_->resolveType(tn));

@@ -44,6 +44,7 @@ private:
     StmtPtr parseStmt();
     StmtPtr parseBlock();
     StmtPtr parseIf();
+    StmtPtr parseTry();
     StmtPtr parseWhile();
     StmtPtr parseDoWhile();
     StmtPtr parseFor();

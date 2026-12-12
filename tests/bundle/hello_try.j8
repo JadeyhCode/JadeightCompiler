@@ -1,0 +1,10 @@
+extern u32 hello_add(u32 a, u32 b);
+void main() {
+    try {
+        u32 r = hello_add(20, 22);
+        print(r);
+    } catch {
+        printc('E');
+    }
+    printc('\n');
+}
