@@ -62,7 +62,7 @@ std::string hexEscape(const std::vector<uint8_t>& b) {
 class Emitter {
 public:
     Emitter(const ModuleImage& img, const std::vector<std::string>& ext, const std::string& triple,
-            const std::vector<std::vector<std::pair<long, long>>>* arrays,
+            const std::vector<std::vector<AotArrayInfo>>* arrays,
             const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* extSigs)
         : img_(img), ext_(ext), triple_(triple), arrays_(arrays), extSigs_(extSigs) {}
 
@@ -192,12 +192,26 @@ private:
     std::map<int, std::map<long, int>> paramW_;   // 函数 → (参数偏移 → 宽度)
     std::set<long> bannedSlots_;
     uint16_t curFn_ = 0;
-    const std::vector<std::vector<std::pair<long, long>>>* arrays_ = nullptr;  // 每函数的数组区域
+    const std::vector<std::vector<AotArrayInfo>>* arrays_ = nullptr;  // 每函数的数组区域
+    std::map<long, int> arrElemW_;                                    // 区域起始偏移 → 元素宽度
     // extern 签名：名字 → (返回类型, 参数类型)
     const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* extSigs_ = nullptr;
     std::set<std::string> declaredExt_;
     std::vector<std::pair<long, long>> curArrays_;                            // 当前函数的数组区域
     std::map<long, int> arrayIdx_;                                            // 区域起始偏移 → alloca 下标
+    // 指针来源：位置键（"s<off>"=帧槽 / "r<n>"=VM 寄存器）→ (基址指针 SSA, 偏移 i64 SSA)
+    std::map<std::string, std::pair<std::string, std::string>> prov_;
+    std::map<std::string, int> provArr_;   // 位置 → 数组下标（该处的指针指向数组基址）
+    static std::string sloc(long off) { return "s" + std::to_string(off); }
+    static std::string rloc(uint8_t r) { return "r" + std::to_string(r & 0x0F); }
+    void clearRegProv() {
+        for (auto it = provArr_.begin(); it != provArr_.end();) {
+            if (!it->first.empty() && it->first[0] == 'r') it = provArr_.erase(it); else ++it;
+        }
+        for (auto it = prov_.begin(); it != prov_.end();) {
+            if (!it->first.empty() && it->first[0] == 'r') it = prov_.erase(it); else ++it;
+        }
+    }
 
     void fail(const std::string& msg) { if (err_.empty()) err_ = msg; }
     long frameSize() const { return frameBytes_ + kSlack; }
@@ -270,7 +284,10 @@ private:
     }
 
     // 压栈：在 off 处按 td 存值
-    void pushTyped(long absOff, uint8_t td, const std::string& v) { st(td, absOff, v); }
+    void pushTyped(long absOff, uint8_t td, const std::string& v) {
+        prov_.erase(sloc(absOff));
+        st(td, absOff, v);
+    }
     std::string popTyped(long absOff, uint8_t td) { return ld(td, absOff); }
 
     std::string reg(uint8_t r) { return "%reg" + std::to_string(r & 0x0F); }
@@ -576,11 +593,12 @@ private:
         arrayIdx_.clear();
         if (arrays_ && fi < arrays_->size()) {
             int k = 0;
-            for (auto& [aoff, aw] : (*arrays_)[fi]) {
-                if (aw <= 0) continue;
-                curArrays_.push_back({aoff, aw});
-                arrayIdx_[aoff] = k;
-                fn_ << "  %arr" << k << " = alloca [" << aw << " x i8], align 1\n";
+            for (auto& ai : (*arrays_)[fi]) {
+                if (ai.width <= 0) continue;
+                curArrays_.push_back({ai.offset, ai.width});
+                arrElemW_[ai.offset] = ai.elemW;
+                arrayIdx_[ai.offset] = k;
+                fn_ << "  %arr" << k << " = alloca [" << ai.width << " x i8], align 16\n";
                 ++k;
             }
         }
@@ -656,6 +674,11 @@ private:
         const uint8_t op = p[0];
         const long sb = stt.scopes.empty() ? 0 : stt.scopes.back();
         const long sp = stt.sp;
+        switch (op) {
+            case OP_LEA: case OP_ADD: case OP_SUB: case OP_MOV: case OP_MOVI:
+            case OP_PUSH_REG: case OP_POP_REG: case OP_LOAD: case OP_STORE: break;
+            default: clearRegProv(); break;   // 未知指令只清寄存器来源（栈槽由写操作自清）
+        }
         (void)len;
         switch (op) {
             case OP_NOP: return false;
@@ -827,6 +850,10 @@ private:
                 const std::string v = tmp();
                 fn_ << "  " << v << " = load i64, ptr " << reg(p[1]) << ", align 1\n";
                 fn_ << "  store i64 " << v << ", ptr " << reg(p[2]) << ", align 1\n";
+                auto it = prov_.find(rloc(p[1]));   // MOV dst, src
+                if (it != prov_.end()) prov_[rloc(p[2])] = it->second; else prov_.erase(rloc(p[2]));
+                auto ia = provArr_.find(rloc(p[1]));
+                if (ia != provArr_.end()) provArr_[rloc(p[2])] = ia->second; else provArr_.erase(rloc(p[2]));
                 return false;
             }
             case OP_PUSH_REG: {
@@ -834,13 +861,24 @@ private:
                 const std::string v = tmp();
                 fn_ << "  " << v << " = load i64, ptr " << reg(r) << ", align 1\n";
                 pushTyped(sp, td, fromI64(td, v));
+                auto it = prov_.find(rloc(r));
+                if (it != prov_.end()) prov_[sloc(sp)] = it->second;
+                auto ia = provArr_.find(rloc(r));
+                if (ia != provArr_.end()) provArr_[sloc(sp)] = ia->second;
                 return false;
             }
             case OP_POP_REG: {
                 const uint8_t td = p[1], r = p[2];
-                const std::string v = popTyped(sp - tdBytes(td), td);
+                const long src = sp - tdBytes(td);
+                const std::string v = popTyped(src, td);
                 const std::string iv = zextToI64(td, v);
                 fn_ << "  store i64 " << iv << ", ptr " << reg(r) << ", align 1\n";
+                auto it = prov_.find(sloc(src));
+                if (it != prov_.end()) prov_[rloc(r)] = it->second; else prov_.erase(rloc(r));
+                auto ia = provArr_.find(sloc(src));
+                if (ia != provArr_.end()) provArr_[rloc(r)] = ia->second; else provArr_.erase(rloc(r));
+                prov_.erase(sloc(src));
+                provArr_.erase(sloc(src));
                 return false;
             }
             case OP_PUSH_IMM: {
@@ -864,11 +902,48 @@ private:
                 const std::string addr = (mode == 0 && slotIt != slotPtr_.end()) ? slotIt->second : gep(base);
                 std::string dst = addr;
                 if (mode == 1) {
-                    // 槽里存的是指针：以它为目标
-                    const std::string ptrv = tmp();
-                    fn_ << "  " << ptrv << " = load i64, ptr " << addr << ", align 1\n";
-                    dst = tmp();
-                    fn_ << "  " << dst << " = inttoptr i64 " << ptrv << " to ptr\n";
+                    auto pit = prov_.find(sloc(base));
+                    if (pit != prov_.end()) {
+                        // 来源已知：优先类型化 GEP（元素下标），让 LLVM 用 SIB 缩放寻址
+                        int ew = 0;
+                        auto pa = provArr_.find(sloc(base));
+                        if (pa != provArr_.end()) {
+                            for (auto& [aoff, aw] : curArrays_) {
+                                if (arrayIdx_[aoff] == pa->second) {
+                                    auto ewIt = arrElemW_.find(aoff);
+                                    if (ewIt != arrElemW_.end()) ew = ewIt->second;
+                                    break;
+                                }
+                            }
+                        }
+                        if (ew == 2 || ew == 4 || ew == 8) {
+                            const std::string idx = tmp();
+                            const int sh = (ew == 2) ? 1 : (ew == 4) ? 2 : 3;
+                            fn_ << "  " << idx << " = lshr i64 " << pit->second.second << ", " << sh << "\n";
+                            dst = tmp();
+                            fn_ << "  " << dst << " = getelementptr i" << (ew * 8) << ", ptr %arr"
+                                << pa->second << ", i64 " << idx << "\n";
+                        } else {
+                            dst = tmp();
+                            fn_ << "  " << dst << " = getelementptr i8, ptr " << pit->second.first
+                                << ", i64 " << pit->second.second << "\n";
+                        }
+                    } else {
+                        const std::string ptrv = tmp();
+                        fn_ << "  " << ptrv << " = load i64, ptr " << addr << ", align 1\n";
+                        dst = tmp();
+                        fn_ << "  " << dst << " = inttoptr i64 " << ptrv << " to ptr\n";
+                    }
+                } else if (op == OP_STORE) {
+                    auto it = prov_.find(rloc(r));
+                    if (it != prov_.end()) prov_[sloc(base)] = it->second; else prov_.erase(sloc(base));
+                    auto ia = provArr_.find(rloc(r));
+                    if (ia != provArr_.end()) provArr_[sloc(base)] = ia->second; else provArr_.erase(sloc(base));
+                } else {
+                    auto it = prov_.find(sloc(base));
+                    if (it != prov_.end()) prov_[rloc(r)] = it->second; else prov_.erase(rloc(r));
+                    auto ia = provArr_.find(sloc(base));
+                    if (ia != provArr_.end()) provArr_[rloc(r)] = ia->second; else provArr_.erase(rloc(r));
                 }
                 if (op == OP_LOAD) {
                     const std::string v = tmp();
@@ -895,6 +970,10 @@ private:
                     const std::string v = tmp();
                     fn_ << "  " << v << " = ptrtoint ptr " << addr << " to i64\n";
                     pushTyped(sp, TD_PTR, fromI64(TD_PTR, v));
+                    prov_[sloc(sp)] = {addr, "0"};
+                    for (auto& [aoff, aw] : curArrays_) {
+                        if (sb + static_cast<long>(off) == aoff) { provArr_[sloc(sp)] = arrayIdx_[aoff]; break; }
+                    }
                 }
                 return false;
             }
@@ -998,6 +1077,36 @@ private:
                     }
                     r = tmp();
                     fn_ << "  " << r << " = " << opn << " " << irTy(td) << " " << a << ", " << b << "\n";
+                }
+                // 指针来源传播（先取操作数来源，pushTyped 会清目标槽）
+                if (!tdFloat(td) && (op == OP_ADD || op == OP_SUB)) {
+                    auto pa = prov_.find(sloc(sp - 2 * w));
+                    auto pb = prov_.find(sloc(sp - w));
+                    const bool aP = pa != prov_.end(), bP = pb != prov_.end();
+                    std::string base, oa, ob;
+                    if (aP) { base = pa->second.first; oa = pa->second.second; }
+                    if (bP) { base = pb->second.first; ob = pb->second.second; }
+                    pushTyped(sp - 2 * w, td, r);
+                    auto to64 = [&](const std::string& v) -> std::string {
+                        if (w == 8) return v;
+                        const std::string z = tmp();
+                        fn_ << "  " << z << " = " << (tdSigned(td) ? "sext " : "zext ") << irTy(td) << " " << v << " to i64\n";
+                        return z;
+                    };
+                    if (aP && !bP) {
+                        const std::string no = tmp();
+                        fn_ << "  " << no << " = " << (op == OP_ADD ? "add" : "sub") << " i64 " << oa << ", " << to64(b) << "\n";
+                        prov_[sloc(sp - 2 * w)] = {base, no};
+                        auto pi = provArr_.find(sloc(sp - 2 * w));
+                        if (pi != provArr_.end()) provArr_[sloc(sp - 2 * w)] = pi->second;
+                    } else if (bP && !aP && op == OP_ADD) {
+                        const std::string no = tmp();
+                        fn_ << "  " << no << " = add i64 " << to64(a) << ", " << ob << "\n";
+                        prov_[sloc(sp - 2 * w)] = {base, no};
+                        auto pi = provArr_.find(sloc(sp - w));
+                        if (pi != provArr_.end()) provArr_[sloc(sp - 2 * w)] = pi->second;
+                    }
+                    return false;
                 }
                 pushTyped(sp - 2 * w, td, r);
                 return false;
@@ -1271,7 +1380,7 @@ private:
 
 bool emitAotIR(const ModuleImage& img, const std::vector<std::string>& externNames,
                const std::string& triple, std::string& ir, std::string& err,
-               const std::vector<std::vector<std::pair<long, long>>>* arrays,
+               const std::vector<std::vector<AotArrayInfo>>* arrays,
                const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* externSigs) {
     Emitter e(img, externNames, triple, arrays, externSigs);
     return e.run(ir, err);

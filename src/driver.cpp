@@ -843,12 +843,16 @@ int main(int argc, char* argv[]) {
             const std::string& triple = job.second;
             const std::string outPath = explicitTargets ? (baseOut + "-" + tag) : baseOut;
             std::string ir, aerr;
-            std::vector<std::vector<std::pair<long, long>>> arrayRegions;
+            std::vector<std::vector<j8::AotArrayInfo>> arrayRegions;
             for (auto* inst : sema.instances) {
-                std::vector<std::pair<long, long>> regs;
+                std::vector<j8::AotArrayInfo> regs;
                 for (auto& [vid, vs] : inst->slots) {
                     if (vs.isArray && !vs.isStatic && vs.width > 0 && !vs.isFnPtr) {
-                        regs.push_back({static_cast<long>(vs.offset), static_cast<long>(vs.width)});
+                        j8::AotArrayInfo ai;
+                        ai.offset = static_cast<long>(vs.offset);
+                        ai.width = static_cast<long>(vs.width);
+                        ai.elemW = (vs.type && vs.type->pointee) ? typeWidth(vs.type->pointee) : 0;
+                        regs.push_back(ai);
                     }
                 }
                 arrayRegions.push_back(std::move(regs));
