@@ -698,6 +698,19 @@ void Sema::buildTables() {
     if (!functions.count("malloc")) addAutoExtern("malloc", "ptr", {"u64"});
     if (!functions.count("free")) addAutoExtern("free", "void", {"ptr"});
     if (!functions.count("memcpy")) addAutoExtern("memcpy", "void", {"ptr", "ptr", "u64"});
+    // 常用 libc（<string.h>/<stdlib.h>/<stdio.h> 声明）：解释器/JIT 下按名解析到 libc
+    if (!functions.count("strlen")) addAutoExtern("strlen", "u64", {"ptr"});
+    if (!functions.count("strnlen")) addAutoExtern("strnlen", "u64", {"ptr", "u64"});
+    if (!functions.count("strcmp")) addAutoExtern("strcmp", "i32", {"ptr", "ptr"});
+    if (!functions.count("strncmp")) addAutoExtern("strncmp", "i32", {"ptr", "ptr", "u64"});
+    if (!functions.count("strcpy")) addAutoExtern("strcpy", "ptr", {"ptr", "ptr"});
+    if (!functions.count("memset")) addAutoExtern("memset", "ptr", {"ptr", "i32", "u64"});
+    if (!functions.count("memmove")) addAutoExtern("memmove", "ptr", {"ptr", "ptr", "u64"});
+    if (!functions.count("memcmp")) addAutoExtern("memcmp", "i32", {"ptr", "ptr", "u64"});
+    if (!functions.count("abs")) addAutoExtern("abs", "i32", {"i32"});
+    if (!functions.count("labs")) addAutoExtern("labs", "i64", {"i64"});
+    if (!functions.count("atoi")) addAutoExtern("atoi", "i32", {"ptr"});
+    if (!functions.count("puts")) addAutoExtern("puts", "i32", {"ptr"});
     if (!functions.count("dlopen")) addAutoExtern("dlopen", "ptr", {"ptr", "i32"});
     if (!functions.count("dlsym")) addAutoExtern("dlsym", "ptr", {"ptr", "ptr"});
     // 宿主 extern（j8run 内置，非 libc）：多线程 SPMD 支持 —— tid() 当前线程号、
