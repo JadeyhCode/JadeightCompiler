@@ -111,6 +111,8 @@ bool parseModuleDirectives(std::string& src, std::vector<std::string>& targets,
                    t.rfind("#ifdef", 0) == 0 || t.rfind("#ifndef", 0) == 0 ||
                    t.rfind("#if ", 0) == 0 || t.rfind("#if\t", 0) == 0 ||
                    t.rfind("#elif", 0) == 0 ||
+                   t.rfind("#undef", 0) == 0 || t.rfind("#error", 0) == 0 ||
+                   t.rfind("#warning", 0) == 0 || t.rfind("#line", 0) == 0 ||
                    t.rfind("#else", 0) == 0 || t.rfind("#endif", 0) == 0) {
             // 交给 token 级预处理（preprocessMacros）；#include 会在那里报错
             pos = eol + 1;          // 保留行内容，不覆盖
@@ -451,6 +453,24 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                 continue;
             }
             if (txt.rfind("pragma", 0) == 0) { out.push_back(t); continue; }  // #pragma 原样保留
+            if (txt.rfind("undef", 0) == 0) {
+                size_t q = txt.find_first_not_of(" \t", 5);
+                if (q != std::string::npos) {
+                    size_t e2 = txt.find_first_of(" \t", q);
+                    const std::string nm = txt.substr(q, e2 == std::string::npos ? std::string::npos : e2 - q);
+                    macros.erase(nm);
+                    fnMacros.erase(nm);
+                }
+                continue;
+            }
+            if (txt.rfind("error", 0) == 0 || txt.rfind("warning", 0) == 0) {
+                const bool isErr = txt.rfind("error", 0) == 0;
+                std::string msg = txt.substr(isErr ? 5 : 7);
+                size_t q = msg.find_first_not_of(" \t");
+                if (q != std::string::npos) msg = msg.substr(q);
+                Diag::error(t.loc, std::string(isErr ? "#error: " : "#warning: ") + msg);
+                continue;
+            }
             if (txt.rfind("define", 0) != 0 && txt.rfind("include", 0) != 0) continue;   // 其它指令忽略
             if (!activeNow()) continue;   // 非活跃分支：跳过（但条件指令已处理）
         }

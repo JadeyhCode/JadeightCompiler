@@ -41,4 +41,12 @@ u32 zero() { return 99; }
 u32 zero() { return 7; }
 #endif
 
-void main() { print(which()); print(other()); print(MAX(3, 7)); print(SQ(5)); print(MAX(SQ(2), 1)); print(pick()); print(zero()); print(expr1()); }
+#define TMP 5
+#undef TMP
+#ifdef TMP
+u32 undefv() { return 900; }
+#else
+u32 undefv() { return 500; }
+#endif
+
+void main() { print(which()); print(other()); print(MAX(3, 7)); print(SQ(5)); print(MAX(SQ(2), 1)); print(pick()); print(zero()); print(expr1()); print(undefv()); }
