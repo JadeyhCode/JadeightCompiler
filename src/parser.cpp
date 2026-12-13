@@ -157,6 +157,27 @@ std::unique_ptr<Program> Parser::parseProgram() {
             if (!ok_) break;
             continue;
         }
+        // enum [Name] { A, B = 3, ... };（C 兼容：常量在表达式里按字面量替换）
+        if (at(Tok::Ident) && peek().text == "enum") {
+            next();
+            if (at(Tok::Ident) && at(Tok::LBrace, 1)) next();
+            if (!expect(Tok::LBrace, "'{'")) { ok_ = false; break; }
+            long long ev = 0;
+            while (!at(Tok::RBrace) && !at(Tok::End)) {
+                if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected enumerator"); ok_ = false; break; }
+                const std::string nm = next().text;
+                if (accept(Tok::Assign)) {
+                    if (!at(Tok::Int)) { Diag::error(peek().loc, "expected integer"); ok_ = false; break; }
+                    ev = static_cast<long long>(next().intVal);
+                }
+                enumConsts_[nm] = ev++;
+                if (!accept(Tok::Comma)) break;
+            }
+            expect(Tok::RBrace, "'}'");
+            expect(Tok::Semicolon, "';'");
+            if (!ok_) break;
+            continue;
+        }
         DeclPtr d = parseFunctionOrDecl();
         if (!d) { ok_ = false; break; }
         prog->decls.push_back(std::move(d));
@@ -993,7 +1014,8 @@ ExprPtr Parser::parseSizeof() {
     if (!expect(Tok::LParen, "'('")) return nullptr;
     // 尝试类型
     const Token& t = peek();
-    if (isTypeToken(t) || t.kind == Tok::KwVoid || t.kind == Tok::KwEnt) {
+    if (isTypeToken(t) || t.kind == Tok::KwVoid || t.kind == Tok::KwEnt ||
+        (t.kind == Tok::Ident && typeNames_.count(t.text))) {
         std::string tn; Type* tt = nullptr;
         if (parseTypeName(tn, tt)) {
             if (accept(Tok::RParen)) {
@@ -1051,6 +1073,13 @@ ExprPtr Parser::parsePrimary() {
             return std::make_unique<Expr>(ExprKind::NullLit, t.loc);
         }
         case Tok::Ident: {
+            auto ec = enumConsts_.find(t.text);
+            if (ec != enumConsts_.end()) {
+                next();
+                auto e = std::make_unique<Expr>(ExprKind::IntLit, t.loc);
+                e->intVal = static_cast<uint64_t>(ec->second);
+                return e;
+            }
             next();
             auto e = std::make_unique<Expr>(ExprKind::VarRef, t.loc);
             e->name = t.text;
