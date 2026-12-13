@@ -1,0 +1,19 @@
+// t25_preproc.j8 — 条件编译 #ifdef/#ifndef/#else/#endif
+#define FEATURE 1
+#ifndef MISSING
+#define OK 1
+#endif
+
+#ifdef FEATURE
+u32 which() { return 1; }
+#else
+u32 which() { return 2; }
+#endif
+
+#ifdef MISSING
+u32 other() { return 9; }
+#else
+u32 other() { return OK + 41; }
+#endif
+
+void main() { print(which()); print(other()); }

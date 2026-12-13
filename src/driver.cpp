@@ -107,7 +107,9 @@ bool parseModuleDirectives(std::string& src, std::vector<std::string>& targets,
             }
         } else if (t.rfind("#portable", 0) == 0) {
             portable = trimStr(t.substr(9));
-        } else if (t.rfind("#define", 0) == 0 || t.rfind("#include", 0) == 0) {
+        } else if (t.rfind("#define", 0) == 0 || t.rfind("#include", 0) == 0 ||
+                   t.rfind("#ifdef", 0) == 0 || t.rfind("#ifndef", 0) == 0 ||
+                   t.rfind("#else", 0) == 0 || t.rfind("#endif", 0) == 0) {
             // 交给 token 级预处理（preprocessMacros）；#include 会在那里报错
             pos = eol + 1;          // 保留行内容，不覆盖
             continue;
@@ -181,8 +183,56 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
         }
     };
     std::function<bool(std::vector<Token>&, int)> processTokens = [&](std::vector<Token>& ts, int depth) -> bool {
+    // 条件编译栈：(活跃, 已见 else)
+    std::vector<std::pair<bool, bool>> condStack;
+    auto activeNow = [&]() {
+        for (auto& c : condStack) if (!c.first) return false;
+        return true;
+    };
     for (auto& t : ts) {
         if (t.kind == Tok::End) continue;   // 拼接时不能把内层的 End 带进来
+        if (t.kind != Tok::Pragma && !activeNow()) continue;   // 非活跃分支的代码跳过
+        if (t.kind == Tok::Pragma) {
+            std::string txt = t.text;
+            size_t p = txt.find_first_not_of(" \t");
+            if (p == std::string::npos) continue;
+            txt = txt.substr(p);
+            // 条件编译
+            auto macroArg = [&](size_t at) {
+                size_t q = txt.find_first_not_of(" \t", at);
+                if (q == std::string::npos) return std::string();
+                size_t e = txt.find_first_of(" \t", q);
+                return txt.substr(q, e == std::string::npos ? std::string::npos : e - q);
+            };
+            if (txt.rfind("ifdef", 0) == 0) {
+                const std::string n = macroArg(5);
+                const bool outer = activeNow();
+                condStack.push_back({outer && macros.count(n) > 0, false});
+                continue;
+            }
+            if (txt.rfind("ifndef", 0) == 0) {
+                const std::string n = macroArg(6);
+                const bool outer = activeNow();
+                condStack.push_back({outer && macros.count(n) == 0, false});
+                continue;
+            }
+            if (txt.rfind("else", 0) == 0) {
+                if (!condStack.empty()) {
+                    bool outer = true;
+                    for (size_t ci = 0; ci + 1 < condStack.size(); ++ci) if (!condStack[ci].first) outer = false;
+                    auto& c = condStack.back();
+                    if (!c.second) { c.first = outer && !c.first; c.second = true; } else c.first = false;
+                }
+                continue;
+            }
+            if (txt.rfind("endif", 0) == 0) {
+                if (!condStack.empty()) condStack.pop_back();
+                continue;
+            }
+            if (txt.rfind("pragma", 0) == 0) { out.push_back(t); continue; }  // #pragma 原样保留
+            if (txt.rfind("define", 0) != 0 && txt.rfind("include", 0) != 0) continue;   // 其它指令忽略
+            if (!activeNow()) continue;   // 非活跃分支：跳过（但条件指令已处理）
+        }
         if (t.kind == Tok::Pragma) {
             std::string txt = t.text;
             size_t p = txt.find_first_not_of(" \t");
