@@ -98,6 +98,8 @@ public:
 
     // ---- 结果表（供 optimize/codegen 使用）----
     std::map<std::string, Decl*> structs;       // struct + component（名字去重）
+    std::map<std::string, VarSlot> globals;      // 全局变量（存于 statics 区，isStatic=true）
+    std::vector<Decl*> globalDecls;              // 全局变量声明（供代码生成取初值）
     std::map<std::string, Decl*> protocols;     // 协议
     std::map<std::string, Decl*> impls;         // key = proto::type
     std::map<std::string, Decl*> systems;

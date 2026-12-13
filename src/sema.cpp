@@ -601,7 +601,18 @@ void Sema::buildHelpers() {
 void Sema::buildTables() {
     // struct / component 布局先做（其他类型依赖）
     for (auto& d : prog_->decls) {
-        if (d->kind == DeclKind::Struct) {
+        if (d->kind == DeclKind::Var) {
+            Type* gt = resolveType(d->retTypeName);
+            VarSlot vs;
+            vs.name = d->name;
+            vs.type = gt;
+            vs.isStatic = true;   // 全局变量存于线程静态区（复用 static 机制）
+            int w = sizeOf(gt);
+            if (d->arraySize > 0) { vs.isArray = true; vs.type = Type::makePtr(gt); w = d->arraySize * w; }
+            vs.width = w > 0 ? w : 8;
+            globals[d->name] = std::move(vs);
+            globalDecls.push_back(d.get());
+        } else if (d->kind == DeclKind::Struct) {
             structs[d->name] = d.get();
             structSize(d.get());
         } else if (d->kind == DeclKind::Component) {
@@ -977,6 +988,8 @@ void Sema::layoutLocals(FuncInstance* inst) {
 }
 
 VarSlot* Sema::findVar(FuncInstance* inst, const std::string& name) {
+    auto git = globals.find(name);
+    if (git != globals.end()) return &git->second;
     auto it = inst->paramVarIds.find(name);
     if (it != inst->paramVarIds.end()) {
         auto it2 = inst->slots.find(it->second);
@@ -2229,6 +2242,10 @@ bool Sema::run() {
     FuncInstance* mi = getInstance("main", {});
     if (!mi) return false;
     mi->isMain = true;
+    // 全局变量初值：在 main 实例上下文求常量（供代码生成写入静态数据区）
+    for (Decl* gd : globalDecls) {
+        if (gd->init) checkExpr(gd->init.get(), mi);
+    }
     return Diag::errorCount == 0;
 }
 

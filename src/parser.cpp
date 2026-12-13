@@ -268,7 +268,13 @@ std::unique_ptr<Program> Parser::parseProgram() {
 
 DeclPtr Parser::parseFunctionOrDecl() {
     const Token& t = peek();
-    if (t.kind == Tok::KwStruct) return parseStruct(false);
+    if (t.kind == Tok::KwStruct) {
+        // struct Name Ident ;/= /[ → 全局变量；struct Name Ident ( → 函数；否则结构体定义
+        const bool isGlobal = peek(1).kind == Tok::Ident && peek(2).kind == Tok::Ident &&
+                              (peek(3).kind == Tok::Semicolon || peek(3).kind == Tok::Assign ||
+                               peek(3).kind == Tok::LBracket);
+        if (!isGlobal) return parseStruct(false);
+    }
     if (t.kind == Tok::Ident && t.text == "union") { next(); return parseStruct(true); }
     if (t.kind == Tok::KwProtocol) return parseProtocol();
     if (t.kind == Tok::KwImpl) return parseImpl();
@@ -291,6 +297,20 @@ DeclPtr Parser::parseFunctionOrDecl() {
     auto fn = std::make_unique<Decl>(DeclKind::Function, peek().loc);
     fn->retTypeName = retTn;
     fn->name = next().text;
+
+    // 全局变量：T name; / T name = init; / T name[N];
+    if (!at(Tok::LParen) && !at(Tok::Lt)) {
+        auto gv = std::make_unique<Decl>(DeclKind::Var, fn->loc);
+        gv->name = fn->name;
+        gv->retTypeName = retTn;
+        if (accept(Tok::LBracket)) {
+            if (at(Tok::Int)) gv->arraySize = static_cast<int>(next().intVal);
+            expect(Tok::RBracket, "']'");
+        }
+        if (accept(Tok::Assign)) gv->init = parseExpr();
+        expect(Tok::Semicolon, "';'");
+        return gv;
+    }
 
     // 泛型参数: name<T: Proto, U>
     if (accept(Tok::Lt)) {

@@ -144,13 +144,22 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
         }
         case ExprKind::VarRef: {
             VarSlot* vs = findSlot(inst, e->name);
+            if (!vs) {
+                auto gi = sema_->globals.find(e->name);
+                if (gi != sema_->globals.end()) vs = &gi->second;
+            }
             if (!vs) { pushConst(8, 0); break; }
             if (vs->isStatic) {
-                auto so = staticOff_.find(inst->key + "::" + vs->name);
+                auto so = staticOff_.find(sema_->globals.count(vs->name) ? ("G::" + vs->name)
+                                                                            : (inst->key + "::" + vs->name));
                 if (so == staticOff_.end()) { pushConst(8, 0); break; }
                 pushStaticsBase(inst);
                 pushConst(8, static_cast<uint64_t>(so->second));
                 insT(OP_ADD, TD_PTR);
+                if (vs->isArray && t->kind == TypeKind::Ptr) {
+                    // 全局数组：值是首元素地址（地址已在栈上）
+                    break;
+                }
                 int w = typeWidth(t);
                 if (w <= 0) w = 8;
                 popReg(0, 8);
@@ -396,9 +405,14 @@ void CodeGen::emitAddress(Expr* e, FuncInstance* inst) {
     switch (e->kind) {
         case ExprKind::VarRef: {
             VarSlot* vs = findSlot(inst, e->name);
+            if (!vs) {
+                auto gi = sema_->globals.find(e->name);
+                if (gi != sema_->globals.end()) vs = &gi->second;
+            }
             if (!vs) { pushConst(8, 0); break; }
             if (vs->isStatic) {
-                auto so = staticOff_.find(inst->key + "::" + vs->name);
+                auto so = staticOff_.find(sema_->globals.count(vs->name) ? ("G::" + vs->name)
+                                                                            : (inst->key + "::" + vs->name));
                 if (so == staticOff_.end()) { pushConst(8, 0); break; }
                 pushStaticsBase(inst);
                 pushConst(8, static_cast<uint64_t>(so->second));

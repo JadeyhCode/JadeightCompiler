@@ -823,6 +823,10 @@ int main(int argc, char* argv[]) {
         std::cerr << "j8c: AOT 暂不支持 static 局部变量（解释器/JIT 可用；AOT 的帧槽与 VM 栈不同步）\n";
         return 1;
     }
+    if (wantAot && !sema.globals.empty()) {
+        std::cerr << "j8c: AOT 暂不支持全局变量（解释器/JIT 可用；AOT 的静态区机制未实现）\n";
+        return 1;
+    }
     if (wantAot) {
         std::cerr << "j8c: 注意：--aot 仍属实验特性（CALL_IND / 原子 / 异常暂不支持，"
                      "见 docs/04 的 AOT 一节）；提交可执行文件前请用 j8run 对照验证。\n";

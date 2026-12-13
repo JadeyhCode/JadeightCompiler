@@ -218,6 +218,29 @@ void CodeGen::planStatics() {
     staticOff_.clear();
     staticData_.clear();
     staticTotal_ = 0;
+    // 全局变量：共享偏移（键 "G::name"），初值取常量
+    for (auto& [gname, gslot] : sema_->globals) {
+        const int off = staticTotal_;
+        staticOff_["G::" + gname] = off;
+        const int w = gslot.width > 0 ? gslot.width : 8;
+        std::vector<uint8_t> bytes(static_cast<size_t>(w), 0);
+        for (Decl* gd : sema_->globalDecls) {
+            if (!gd || gd->name != gname || !gd->init) continue;
+            if (gd->init->kind == ExprKind::StrLit) {
+                const std::string& txt = gd->init->name.empty() ? gd->init->strVal : gd->init->name;
+                for (size_t k = 0; k < txt.size() && static_cast<int>(k) < w; ++k)
+                    bytes[k] = static_cast<uint8_t>(txt[k]);
+                break;
+            }
+            if (gd->init->constVal && gd->init->constVal->valid && !gd->init->constVal->isFloat) {
+                const uint64_t v = gd->init->constVal->i;
+                for (int b = 0; b < w && b < 8; ++b) bytes[static_cast<size_t>(b)] = static_cast<uint8_t>((v >> (b * 8)) & 0xFF);
+            }
+            break;
+        }
+        staticData_[off] = std::move(bytes);
+        staticTotal_ += w;
+    }
     std::function<void(Stmt*, FuncInstance*)> scanStatic = [&](Stmt* st, FuncInstance* inst) {
         if (!st) return;
         if (st->kind == StmtKind::VarDecl && st->varDecl && st->varDecl->isStatic) {

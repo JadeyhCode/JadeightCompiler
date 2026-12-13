@@ -234,6 +234,7 @@ struct Decl {
     // Var（全局：v1 仅编译器内部使用）
     Type* type = nullptr;
     ExprPtr init;
+    int arraySize = 0;         // 全局数组的元素个数（0=标量）
 
     Decl(DeclKind k, const SourceLoc& l) : kind(k), loc(l) {}
 };
