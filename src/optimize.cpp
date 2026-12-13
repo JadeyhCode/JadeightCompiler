@@ -405,6 +405,11 @@ void Optimizer::dceStmts(std::vector<StmtPtr>& stmts, FuncInstance* inst) {
     std::function<void(Expr*)> scanE = [&](Expr* e) {
         if (!e) return;
         if (e->kind == ExprKind::VarRef) used.insert(e->name);
+        // 经函数指针变量的间接调用没有 VarRef 节点：按 fnPtrSlot 反查变量名，否则 DCE 会删掉该变量
+        if (e->kind == ExprKind::Call && e->resolved && e->resolved->isIndirect && e->resolved->fnPtrSlot >= 0) {
+            auto it = inst->slots.find(e->resolved->fnPtrSlot);
+            if (it != inst->slots.end()) used.insert(it->second.name);
+        }
         scanE(e->lhs.get());
         scanE(e->rhs.get());
         scanE(e->cond.get());

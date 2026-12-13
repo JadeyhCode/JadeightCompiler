@@ -1,0 +1,18 @@
+// t40: 闭包（无捕获 lambda）—— 表达式体/块体/作实参/单参/双参
+typedef int (*BinOp)(int, int);
+typedef int (*UnOp)(int);
+
+static int apply2(BinOp f, int a, int b) { return f(a, b); }
+static int apply1(UnOp f, int x) { return f(x); }
+
+void main() {
+    BinOp add = |a, b| a + b;
+    BinOp mul = |a, b| a * b;
+    print(add(3, 4));
+    print(mul(3, 4));
+    print(apply2(|a, b| a - b, 10, 3));
+
+    UnOp twice = |x| { return x * 2; };
+    print(twice(21));
+    print(apply1(|x| x + 1, 41));
+}
