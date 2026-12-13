@@ -560,8 +560,9 @@ void Sema::buildTables() {
                 break;
             }            case DeclKind::Function: {
                 if (d->isVariadic) {
-                    Diag::error(d->loc, "可变参数 (…) 暂不支持：VM 单帧调用约定下，被调局部区会覆盖调用者的可变实参区");
-                    d->isVariadic = false;   // 标记已报错，后续照常解析（不生成代码）
+                    Diag::error(d->loc, "可变参数 (…) 暂不支持：VM 单帧调用约定下，被调局部区会覆盖调用者的可变实参区"
+                                         "（需要双帧调用约定；语法与 va_arg 内建已就绪）");
+                    d->isVariadic = false;
                 }
                 FuncSym sym;
                 sym.name = d->name;
@@ -788,6 +789,11 @@ bool Sema::buildInstance(FuncSym* sym, const std::map<std::string, Type*>& env, 
                 inst->paramNames.push_back(p.name);
             }
         }
+    }
+    // 可变参数：追加隐藏参数 __va（指向堆块 [count][arg0][arg1]...）
+    if (d->isVariadic) {
+        inst->paramTypes.push_back(Type::make(TypeKind::U64));
+        inst->paramNames.push_back("__va");
     }
     inst->retBytes = sizeOf(inst->retType);
     inst->isMain = (d->name == "main");
@@ -1622,18 +1628,19 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
     FuncInstance* callee = getInstance(name, {});
     if (!callee) return Type::err();
     const bool variadic = callee->fn && callee->fn->isVariadic;
-    if (variadic ? (e->args.size() < callee->paramTypes.size())
-                 : (e->args.size() != callee->paramTypes.size())) {
+    const size_t fixedN = variadic && !callee->paramTypes.empty() ? callee->paramTypes.size() - 1
+                                                                  : callee->paramTypes.size();
+    if (variadic ? (e->args.size() < fixedN) : (e->args.size() != fixedN)) {
         Diag::error(e->loc, "wrong number of arguments to '" + name + "': expected " +
-                            std::to_string(callee->paramTypes.size()) + (variadic ? " or more" : ""));
+                            std::to_string(fixedN) + (variadic ? " or more" : ""));
         return Type::err();
     }
     for (size_t i = 0; i < e->args.size(); ++i) {
         Type* at = checkExpr(e->args[i].get(), inst);
-        if (i < callee->paramTypes.size() && !checkAssignable(callee->paramTypes[i], at, e->loc)) {
+        if (i < fixedN && !checkAssignable(callee->paramTypes[i], at, e->loc)) {
             Diag::error(e->loc, "argument " + std::to_string(i) + " type mismatch for '" + name + "'");
         }
-        if (i >= callee->paramTypes.size() && at && !at->isNumeric() && at->kind != TypeKind::Ptr &&
+        if (i >= fixedN && at && !at->isNumeric() && at->kind != TypeKind::Ptr &&
             at->kind != TypeKind::Bool && at->kind != TypeKind::Char) {
             Diag::error(e->loc, "variadic argument " + std::to_string(i) + " must be scalar");
         }

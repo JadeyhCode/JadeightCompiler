@@ -935,8 +935,82 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     }
 }
 
+void CodeGen::emitVariadicCall(FuncInstance* callee, std::vector<ExprPtr>& args, FuncInstance* inst) {
+    const size_t fixedN = callee->paramTypes.size() - 1;   // 不含隐藏 __va
+    const size_t extraN = args.size() > fixedN ? args.size() - fixedN : 0;
+    // 1) 固定实参 → R4+i
+    for (size_t i = 0; i < fixedN; ++i) {
+        emitExpr(args[i].get(), inst);
+        coerceOnStack(args[i]->type, callee->paramTypes[i], inst);
+        Type* pt = callee->paramTypes[i];
+        int w = pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt));
+        if (w <= 0) w = 8;
+        popReg(4 + static_cast<int>(i), w);
+    }
+    // 2) 额外实参先压栈（避免与堆块指针的临时槽冲突）
+    for (size_t j = 0; j < extraN; ++j) {
+        emitExpr(args[fixedN + j].get(), inst);
+        coerceOnStack(args[fixedN + j]->type, Type::make(TypeKind::U64), inst);
+        popReg(0, 8);
+        pushReg(0, 8);
+    }
+    // 3) 堆块：[count][extra...]
+    const int bslot = tempOffset(inst, 7);
+    ins(OP_NEW_ARRAY, std::to_string((extraN + 1) * 8) + " " + std::to_string(bslot), "vararg block");
+    for (size_t j = extraN; j-- > 0;) {   // 逆序弹出，写入块内
+        popReg(0, 8);                     // 实参值
+        loadSlot(1, 8, bslot);            // 块指针
+        pushReg(1, 8);
+        pushConst(8, 8 + static_cast<uint64_t>(j) * 8);
+        insT(OP_ADD, TD_PTR);
+        popReg(1, 8);
+        storeSlot(1, 8, tempOffset(inst, 0));
+        storePtr(0, 8, tempOffset(inst, 0));
+    }
+    {   // count
+        loadSlot(0, 8, bslot);
+        storeSlot(0, 8, tempOffset(inst, 0));
+        pushConst(8, static_cast<uint64_t>(extraN));
+        popReg(1, 8);
+        storePtr(1, 8, tempOffset(inst, 0));
+    }
+    // 4) 调用窗口：固定参数 + __va 块指针
+    ins(OP_SCOPE_PUSH, "", "call " + callee->key);
+    if (callee->retBytes > 0) {
+        ins(OP_STACK_ALLOC, std::to_string(callee->retBytes), "ret area");
+        em_.pushD(callee->retBytes);
+    }
+    for (size_t i = 0; i < fixedN; ++i) {
+        Type* pt = callee->paramTypes[i];
+        int w = pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt));
+        if (w <= 0) w = 8;
+        pushReg(4 + static_cast<int>(i), w);
+    }
+    loadSlot(0, 8, bslot);
+    pushReg(0, 8);                        // __va
+    const int pushedBytes = callee->paramBytes;   // 含 __va（8B）
+    const int frameAbove = callee->retBytes + pushedBytes;
+    if (frameAbove) { ins(OP_STACK_MOVE, std::to_string(frameAbove), "frame base"); em_.popD(frameAbove); }
+    ins(OP_CALL, std::to_string(instanceIndex(callee)) + ", " + std::to_string(callee->retBytes) + ", 0", "call " + callee->key);
+    if (callee->retBytes > 0) {
+        Type* rt = callee->retType;
+        if (rt->isStruct()) { loadSlot(0, 8, 0); pushReg(0, 8); }
+        else if (rt->kind == TypeKind::Exist) { loadSlot(1, 8, 0); loadSlot(0, 8, 8); pushReg(1, 8); pushReg(0, 8); }
+        else {
+            int w = typeWidth(rt);
+            if (w <= 0) w = 8;
+            loadSlot(0, w, 0);
+            pushReg(0, w);
+        }
+    }
+}
+
 void CodeGen::emitStaticCall(FuncInstance* callee, std::vector<ExprPtr>& args, FuncInstance* inst) {
     int idx = instanceIndex(callee);
+    if (callee->fn && callee->fn->isVariadic) {
+        emitVariadicCall(callee, args, inst);
+        return;
+    }
     if (args.size() > 8) {
         Diag::error({0, 0}, "internal: too many arguments (>8)");
         return;
@@ -1267,16 +1341,21 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
     // 可变参数：va_arg(i[, T]) → 读 [R15 + paramBytes + i*8]
     if (name == "va_arg") {
         auto* idxE = e->args[0].get();
-        // 地址 = R15（参数基址）+ paramBytes + i*8（i 可以是运行期值）
-        pushReg(15, 8);
+        // 块布局：[count][arg0][arg1]...；__va 是隐藏参数（u64）
+        VarSlot* va = findSlot(inst, "__va");
+        if (!va) {
+            Diag::error(e->loc, "va_arg 只能用在可变参数函数里");
+            pushConst(8, 0);
+            return;
+        }
+        loadSlot(0, 8, va->offset);
+        pushReg(0, 8);
         emitExpr(idxE, inst);
         coerceOnStack(idxE->type, Type::make(TypeKind::U64), inst);
         pushConst(8, 8);
         insT(OP_MUL, TD_U64);
-        if (inst->paramBytes != 0) {
-            pushConst(8, static_cast<uint64_t>(inst->paramBytes));
-            insT(OP_ADD, TD_U64);
-        }
+        pushConst(8, 8);                       // 跳过 [count]
+        insT(OP_ADD, TD_U64);
         insT(OP_ADD, TD_PTR);
         popReg(0, 8);
         storeSlot(0, 8, tempOffset(inst, 0));
