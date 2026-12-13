@@ -1,0 +1,28 @@
+// t29: ! 运算符与参数重赋值（真实 C 程序暴露的两个缺陷）
+#include <stdio.h>
+
+struct N { int v; struct N* next; };
+
+int len(struct N* h) {
+    int n = 0;
+    while (h) { n = n + 1; h = h->next; }
+    return n;
+}
+
+int count(int x) {
+    int i = 0;
+    while (x) { x = x - 1; i = i + 1; }
+    return i;
+}
+
+void main() {
+    printf("%d\n", !0);
+    printf("%d\n", !5);
+    struct N a;
+    struct N b;
+    a.v = 1; a.next = &b;
+    b.v = 2; b.next = 0;
+    printf("%d\n", len(&a));
+    printf("%d\n", count(4));
+    printf("%d\n", !(&a));
+}

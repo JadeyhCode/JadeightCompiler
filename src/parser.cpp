@@ -119,6 +119,12 @@ bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVari
             if (isVariadic) *isVariadic = true;
             break;
         }
+        // C 的 f(void)：单独 void 参数表示空参数表
+        if (at(Tok::KwVoid) && (peek(1).kind == Tok::RParen || peek(1).kind == Tok::Comma)) {
+            next();
+            if (!accept(Tok::Comma)) break;
+            continue;
+        }
         // 可能带 this 参数：`ret name(this, ...)`
         if (at(Tok::Ident) && peek().text == "this") {
             next();
@@ -208,6 +214,18 @@ std::unique_ptr<Program> Parser::parseProgram() {
                 if (!ok_) break;
                 continue;
             }
+            // 具名结构体 typedef：typedef struct Name { ... } Alias;
+            if (at(Tok::KwStruct) && at(Tok::Ident, 1) && at(Tok::LBrace, 2)) {
+                DeclPtr sd = parseStruct(false);
+                if (!sd) break;
+                if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected typedef name"); ok_ = false; break; }
+                const std::string alias = next().text;
+                expect(Tok::Semicolon, "';'");
+                typedefs_[alias] = sd->name;
+                prog->decls.push_back(std::move(sd));
+                if (!ok_) break;
+                continue;
+            }
             // 匿名结构体 typedef：typedef struct { ... } P;
             if (at(Tok::KwStruct) && at(Tok::LBrace, 1)) {
                 next();   // struct
@@ -268,6 +286,11 @@ std::unique_ptr<Program> Parser::parseProgram() {
 
 DeclPtr Parser::parseFunctionOrDecl() {
     const Token& t = peek();
+    // 顶层 static：[static] 函数或全局变量（static 修饰符对 J8 无链接差异，直接跳过）
+    if (t.kind == Tok::Ident && t.text == "static") {
+        next();
+        return parseFunctionOrDecl();
+    }
     if (t.kind == Tok::KwStruct) {
         // struct Name Ident ;/= /[ → 全局变量；struct Name Ident ( → 函数；否则结构体定义
         const bool isGlobal = peek(1).kind == Tok::Ident && peek(2).kind == Tok::Ident &&

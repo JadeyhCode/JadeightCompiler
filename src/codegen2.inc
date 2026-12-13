@@ -211,16 +211,16 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
                     emitExpr(e->lhs.get(), inst);
                     break;
                 case UnaryOp::Not: {
+                    // C 的 !x 就是 (x == 0)：比较结果即为所求，不能再取反
                     emitExpr(e->lhs.get(), inst);
                     Type* lt = e->lhs->type;
-                    if (lt->isFloat()) { pushConst(8, 0); insCmp(CMP_EQ, TD_F64); emitBoolNot(); }
-                    else if (lt->kind == TypeKind::Ptr) { pushConst(8, 0); insCmp(CMP_EQ, TD_PTR); emitBoolNot(); }
+                    if (lt->isFloat()) { pushConst(8, 0); insCmp(CMP_EQ, TD_F64); }
+                    else if (lt->kind == TypeKind::Ptr) { pushConst(8, 0); insCmp(CMP_EQ, TD_PTR); }
                     else {
                         int w = typeWidth(lt);
                         if (w <= 0) w = 8;
                         pushConst(w, 0);
                         insCmp(CMP_EQ, opCmpEQ(vmNum(lt)));
-                        emitBoolNot();
                     }
                     break;
                 }
@@ -427,8 +427,13 @@ void CodeGen::emitAddress(Expr* e, FuncInstance* inst) {
                 break;
             }
             if (e->type && (e->type->isStruct() || e->type->kind == TypeKind::Ptr)) {
-                if (vs->isParam) { loadSlot(0, 8, vs->offset); pushReg(0, 8); }
-                else { ins(OP_LEA, "0, " + std::to_string(vs->offset)); em_.pushD(8); }
+                if (e->type->isStruct() && vs->isParam) {
+                    // 结构体参数按地址传递：参数值就是结构体地址
+                    loadSlot(0, 8, vs->offset); pushReg(0, 8);
+                } else {
+                    // 指针参数/局部/结构体局部：变量槽的地址
+                    ins(OP_LEA, "0, " + std::to_string(vs->offset)); em_.pushD(8);
+                }
             } else if (e->type && e->type->kind == TypeKind::Exist) {
                 ins(OP_LEA, "0, " + std::to_string(vs->offset)); em_.pushD(8);
             } else {
