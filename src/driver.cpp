@@ -531,7 +531,9 @@ int main(int argc, char* argv[]) {
                 }
                 arrayRegions.push_back(std::move(regs));
             }
-            if (!j8::emitAotIR(img, extNames, triple, ir, aerr, &arrayRegions)) {
+            std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>> extSigs;
+            for (auto* d : sema.externs) extSigs.push_back({d->name, {d->externRetType, d->externTypes}});
+            if (!j8::emitAotIR(img, extNames, triple, ir, aerr, &arrayRegions, &extSigs)) {
                 std::cerr << "j8c: AOT(" << tag << ") 失败：" << aerr << "\n";
                 failed = true;
                 continue;

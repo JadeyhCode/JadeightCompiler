@@ -62,8 +62,9 @@ std::string hexEscape(const std::vector<uint8_t>& b) {
 class Emitter {
 public:
     Emitter(const ModuleImage& img, const std::vector<std::string>& ext, const std::string& triple,
-            const std::vector<std::vector<std::pair<long, long>>>* arrays)
-        : img_(img), ext_(ext), triple_(triple), arrays_(arrays) {}
+            const std::vector<std::vector<std::pair<long, long>>>* arrays,
+            const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* extSigs)
+        : img_(img), ext_(ext), triple_(triple), arrays_(arrays), extSigs_(extSigs) {}
 
     bool run(std::string& out, std::string& err) {
         if (getenv("J8_AOT_DUMP")) {
@@ -192,6 +193,9 @@ private:
     std::set<long> bannedSlots_;
     uint16_t curFn_ = 0;
     const std::vector<std::vector<std::pair<long, long>>>* arrays_ = nullptr;  // 每函数的数组区域
+    // extern 签名：名字 → (返回类型, 参数类型)
+    const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* extSigs_ = nullptr;
+    std::set<std::string> declaredExt_;
     std::vector<std::pair<long, long>> curArrays_;                            // 当前函数的数组区域
     std::map<long, int> arrayIdx_;                                            // 区域起始偏移 → alloca 下标
 
@@ -706,8 +710,11 @@ private:
                     }
                     // 被调函数要从 @j8_regs 读线程级寄存器（R12/R13 等）→ 调用前只同步它真正会读的那几个
                     const std::set<int>& calleeIn = liveIn_[static_cast<int>(idx)];
+                    // 调用后仍要用的寄存器（live-after）也必须在调用前同步：
+                    // 否则调用后从 @j8_regs 重装会读到从未写入过的 0。
+                    const std::set<int> afterSync = liveRegsAfter(at + len);
                     if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
-                        if (!calleeIn.count(r)) continue;
+                        if (!calleeIn.count(r) && !afterSync.count(r)) continue;
                         const std::string v = tmp();
                         fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
                         fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
@@ -1155,9 +1162,86 @@ private:
                     fn_ << "  " << iv << " = ptrtoint ptr " << r << " to i64\n";
                     st(TD_PTR, rb, iv);
                 } else {
-                    fail("AOT v1 不支持 extern '" + name + "'（只支持 malloc/free/memcpy/dlopen/dlsym）");
-                    fn_ << "  ret void\n";
-                    return true;
+                    // 通用 libc 调用：按清单签名生成（类型名映射到 IR 类型）
+                    const std::pair<std::string, std::vector<std::string>>* sig = nullptr;
+                    if (extSigs_) {
+                        for (auto& kv : *extSigs_) if (kv.first == name) { sig = &kv.second; break; }
+                    }
+                    if (!sig) {
+                        fail("AOT 不支持 extern '" + name + "'（缺少签名清单）");
+                        fn_ << "  ret void\n";
+                        return true;
+                    }
+                    auto irTyOf = [](const std::string& t) -> std::string {
+                        if (t == "ptr" || t == "void*") return "ptr";
+                        if (t == "void") return "void";
+                        if (t == "f32" || t == "float") return "float";
+                        if (t == "f64" || t == "double") return "double";
+                        if (t == "u8" || t == "i8" || t == "bool" || t == "char" || t == "signed char") return "i8";
+                        if (t == "u16" || t == "i16" || t == "short" || t == "unsigned short") return "i16";
+                        if (t == "u32" || t == "i32" || t == "int" || t == "unsigned" || t == "unsigned int") return "i32";
+                        return "i64";   // u64/i64/long/size_t/...
+                    };
+                    const std::string rty = irTyOf(sig->first);
+                    std::string decl = std::string(rty == "void" ? "void" : rty) + " @" + name + "(";
+                    for (size_t i = 0; i < sig->second.size(); ++i) {
+                        if (i) decl += ", ";
+                        decl += irTyOf(sig->second[i]);
+                    }
+                    decl += ")";
+                    if (!declaredExt_.count(name)) {
+                        declaredExt_.insert(name);
+                        ir_ << "declare " << decl << "\n";
+                    }
+                    std::string callArgs;
+                    for (size_t i = 0; i < sig->second.size(); ++i) {
+                        const std::string at = irTyOf(sig->second[i]);
+                        const std::string raw = ld(TD_U64, ab + static_cast<long>(i) * 8);
+                        std::string av = raw;
+                        if (at == "i32") { av = tmp(); fn_ << "  " << av << " = trunc i64 " << raw << " to i32\n"; }
+                        else if (at == "i16") { av = tmp(); fn_ << "  " << av << " = trunc i64 " << raw << " to i16\n"; }
+                        else if (at == "i8") { av = tmp(); fn_ << "  " << av << " = trunc i64 " << raw << " to i8\n"; }
+                        else if (at == "ptr") { av = tmp(); fn_ << "  " << av << " = inttoptr i64 " << raw << " to ptr\n"; }
+                        else if (at == "double" || at == "float") {
+                            av = tmp();
+                            if (at == "double") {
+                                fn_ << "  " << av << " = bitcast i64 " << raw << " to double\n";
+                            } else {
+                                const std::string t32 = tmp();
+                                fn_ << "  " << t32 << " = trunc i64 " << raw << " to i32\n";
+                                fn_ << "  " << av << " = bitcast i32 " << t32 << " to float\n";
+                            }
+                        }
+                        if (i) callArgs += ", ";
+                        callArgs += at + " " + av;
+                    }
+                    if (rty == "void") {
+                        fn_ << "  call void @" << name << "(" << callArgs << ")\n";
+                    } else {
+                        const std::string r = tmp();
+                        fn_ << "  " << r << " = call " << rty << " @" << name << "(" << callArgs << ")\n";
+                        std::string iv = r;
+                        if (rty == "i32" || rty == "i16" || rty == "i8") {
+                            const bool sgn = rty != "i8" || true;
+                            iv = tmp();
+                            fn_ << "  " << iv << " = " << (sgn ? "sext " : "zext ") << rty << " " << r
+                                << " to i64\n";
+                        } else if (rty == "ptr") {
+                            iv = tmp();
+                            fn_ << "  " << iv << " = ptrtoint ptr " << r << " to i64\n";
+                        } else if (rty == "double") {
+                            iv = tmp();
+                            fn_ << "  " << iv << " = bitcast double " << r << " to i64\n";
+                        } else if (rty == "float") {
+                            const std::string t64 = tmp();
+                            fn_ << "  " << t64 << " = bitcast float " << r << " to i32\n";
+                            iv = tmp();
+                            fn_ << "  " << iv << " = zext i32 " << t64 << " to i64\n";
+                        }
+                        const uint8_t rtd = rty == "i8" ? TD_U8 : rty == "i16" ? TD_U16
+                                          : (rty == "i32" || rty == "float") ? TD_U32 : TD_U64;
+                        st(rtd, rb, fromI64(rtd, iv));
+                    }
                 }
                 return false;
             }
@@ -1186,8 +1270,9 @@ private:
 
 bool emitAotIR(const ModuleImage& img, const std::vector<std::string>& externNames,
                const std::string& triple, std::string& ir, std::string& err,
-               const std::vector<std::vector<std::pair<long, long>>>* arrays) {
-    Emitter e(img, externNames, triple, arrays);
+               const std::vector<std::vector<std::pair<long, long>>>* arrays,
+               const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* externSigs) {
+    Emitter e(img, externNames, triple, arrays, externSigs);
     return e.run(ir, err);
 }
 

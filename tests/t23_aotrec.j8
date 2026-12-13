@@ -1,0 +1,12 @@
+// t23_aotrec.j8 — 递归/寄存器 ABI 调用之后继续使用 bcBase（字符串打印）
+u32 countdown(u32 n) { if (n == 0) { return 0; } return countdown(n - 1) + 1; }
+u32 fib(u32 n) { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); }
+
+void main() {
+    print(countdown(5));
+    print("after-countdown");
+    u32 r = fib(10);
+    print(r);
+    print("after-fib");
+    print("end");
+}
