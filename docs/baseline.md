@@ -17,6 +17,13 @@
 
 解释器 30/30、JIT 15/15、AOT 22、AOT battery 28/28、VM 自测 43/43、C VM 30/30 + 37/37、差分测试 300/300。
 
+## 备份位置（独立于工作树）
+
+- 本地裸仓库镜像：`/home/jadeth/jadeight-mirrors/{JadeightCompiler,Jadeight2ReWrite,JadeightPoject}.git`
+  （含全部分支、标签与历史；`git clone /home/jadeth/jadeight-mirrors/JadeightCompiler.git` 即可恢复）
+- 源码 tarball：`/home/jadeth/jadeight-pre-backend-20261213-172410.tar.gz`
+- 远端 GitHub 推送待 token 更新（旧 `ghp_` token 已失效）。
+
 ## 回滚方法
 
 ```bash
