@@ -171,6 +171,7 @@ struct Field {
     Type* type = nullptr;
     int offset = 0;            // 结构体/组件内偏移
     int bitWidth = 0;          // 位域：0 表示普通字段
+    int arraySize = 0;         // 数组字段：元素个数（0 表示非数组）
 };
 
 // 协议方法：`ret name(this, args) [; | { body }]`

@@ -298,7 +298,7 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
         }
         case ExprKind::Member: {
             emitAddress(e, inst);
-            loadThroughAddress(t, inst);
+            if (fieldArraySize(e) == 0) loadThroughAddress(t, inst);   // 数组字段：地址即值
             break;
         }
         case ExprKind::Call:
@@ -699,6 +699,19 @@ int CodeGen::bitWidthOfMember(Expr* e) {
     if (!sd) return 0;
     for (auto& f : sd->fields)
         if (f.name == e->name) return f.bitWidth;
+    return 0;
+}
+
+int CodeGen::fieldArraySize(Expr* e) {
+    if (!e || e->kind != ExprKind::Member || e->compIdx >= 0) return 0;
+    Type* base = e->lhs ? e->lhs->type : nullptr;
+    if (!base) return 0;
+    if (base->kind == TypeKind::Ptr && base->pointee) base = base->pointee;
+    if (base->kind != TypeKind::Struct) return 0;
+    Decl* sd = sema_->structs[base->name];
+    if (!sd) return 0;
+    for (auto& f : sd->fields)
+        if (f.name == e->name) return f.arraySize;
     return 0;
 }
 

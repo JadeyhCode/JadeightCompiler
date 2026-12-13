@@ -223,6 +223,7 @@ private:
     std::set<std::string> definedLabels_;
     void collectLabels(Stmt* s, FuncInstance* inst);
     int bitWidthOfMember(Expr* e);
+    int fieldArraySize(Expr* e);   // 数组字段的元素个数（0=非数组）
     std::map<std::string, int> staticOff_;                 // 实例::变量 → 静态块内偏移
     std::map<int, std::vector<uint8_t>> staticData_;       // 偏移 → 初始字节
     int staticTotal_ = 0;

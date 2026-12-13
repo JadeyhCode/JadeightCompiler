@@ -191,7 +191,8 @@ int Sema::structSize(Decl* d) {
     int off = 0, maxSz = 0;
     for (auto& f : d->fields) {
         Type* ft = resolveType(f.typeName);
-        const int fs = sizeOf(ft);
+        const int es = sizeOf(ft);
+        const int fs = f.arraySize > 0 ? es * f.arraySize : es;
         if (f.bitWidth > 0 && f.bitWidth > fs * 8) {
             Diag::error(d->loc, "bitfield width " + std::to_string(f.bitWidth) +
                                 " exceeds type size for '" + f.name + "'");
@@ -1557,7 +1558,8 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                 if (sd) {
                     for (auto& f : sd->fields) {
                         if (f.name == e->name) {
-                            e->type = resolveType(f.typeName);
+                            e->type = f.arraySize > 0 ? Type::makePtr(resolveType(f.typeName))
+                                                      : resolveType(f.typeName);
                             e->lvalue = true;
                             found = true;
                             break;
