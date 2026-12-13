@@ -54,3 +54,37 @@
 - 测试：解释器 30/30、JIT 15/15、AOT 22、AOT battery 28/28、VM 43/43、C VM 30/30+37/37、差分 300/300。
 - 性能：五场景不低于基线的 95%（fib 迭代 24.8ms、递归 18.3ms、arr 1.71ms、str 1.77ms、xorshift 2.83、LCG 1.73）。
 - 任何一步不达标 → 回滚该步，不带着半成品前进。
+
+## S1' 细化：指针值表示（待实施）
+
+### 改动点（`src/aot.cpp`）
+
+1. **LEA**：`LEA 0, off`（mode0）当前发射 `%v = ptrtoint gep(off)` 后 `pushTyped(TD_PTR, %v)`。
+   改为：把 ptr 存入一个 **ptr 槽**——新增 `std::map<std::string, std::string> ptrSlot_;`
+   （位置 → ptr 类型 SSA），`st/ld` 对 ptr 槽发射 `store ptr`/`load ptr`，不再 ptrtoint。
+2. **ADD/SUB**：当一侧来自 ptr 槽：发射 `%g = getelementptr i8, ptr, i64 off`（i8 或类型化），
+   结果记录为 ptr（ptrSlot_），并保留现有 prov_/provArr_ 供 mode1 用。
+3. **mode1 LOAD/STORE**：地址来自 ptr 槽 → 直接用它（去掉 inttoptr）。
+4. **边界**：指针参与比较/截断/算术外的运算时，按需 `ptrtoint` 回 i64（保守回退）。
+5. **复制/搬运**：MOV/PUSH_REG/POP_REG/STORE mode0 同步 ptrSlot_（与 prov_ 合并为一套）。
+
+### 预期 IR 前后对比（fibit 的热点 store）
+
+```llvm
+; 前（当前）：
+%p = getelementptr i8, ptr %frame, i64 324   ; 地址槽
+%t = ptrtoint ptr %p39 to i64
+store i64 %t, ptr %p
+...
+%a = inttoptr i64 %addr to ptr
+store i32 %v, ptr %a
+; 后（S1'）：
+%a = getelementptr i8, ptr %arr0, i64 %off   ; 全程 ptr
+store i32 %v, ptr %a
+```
+
+### 验收
+
+- 测试基线全绿（30/30、15/15、22、28/28、43/43、30/30+37/37、300/300）。
+- 五场景不低于基线 95%；迭代 fib 目标 ≤20ms。
+- 失败即 `git checkout <上一提交> -- src/aot.cpp`，不带半成品。
