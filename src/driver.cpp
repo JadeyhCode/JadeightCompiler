@@ -248,6 +248,10 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                              "extern int strncmp(ptr a, ptr b, u64 n);\n"
                              "extern int memcmp(ptr a, ptr b, u64 n);\n"
                              "extern ptr strcpy(ptr d, ptr s);\n"},
+                            {"stdio.h",
+                             "extern int puts(ptr s);\n"
+                             "extern int putchar(int c);\n"
+                             "extern int fflush(ptr p);\n"},
                             {"limits.h",
                              "#define CHAR_BIT 8\n#define INT_MAX 2147483647\n"
                              "#define INT_MIN (-2147483647-1)\n#define UINT_MAX 4294967295\n"

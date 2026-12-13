@@ -287,6 +287,7 @@ private:
         ir_ << "declare ptr @j8_dlopen(ptr, i32)\n";
         ir_ << "declare ptr @j8_dlsym(ptr, ptr)\n";
         ir_ << "declare i32 @putchar(i32)\n";
+        declaredExt_.insert("putchar");   // 已声明：通用 extern 分支不要重复声明
         ir_ << "declare void @abort()\n";
                 ir_ << "declare double @sqrt(double)\n";
         ir_ << "declare double @log(double)\n\n";

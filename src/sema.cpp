@@ -1004,6 +1004,9 @@ bool Sema::assignable(Type* dst, Type* src, const SourceLoc& loc) {
     if (dst->equals(src)) return true;
     // 数值隐式转换
     if (dst->isNumeric() && src->isNumeric()) return true;
+    // char/bool 与整数互转（C 的整型提升/隐式转换）
+    if (dst->isNumeric() && (src->kind == TypeKind::Char || src->kind == TypeKind::Bool)) return true;
+    if (src->isNumeric() && (dst->kind == TypeKind::Char || dst->kind == TypeKind::Bool)) return true;
     if (dst->kind == TypeKind::Bool && src->isNumeric()) return true;
     if (dst->isNumeric() && src->kind == TypeKind::Bool) return true;
     // 指针
