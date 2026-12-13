@@ -18,6 +18,7 @@ struct VarSlot {
     bool isConst = false;
     bool isArray = false;    // 局部数组（VarRef 取值 = 地址）
     int arrayDim2 = 0;       // >0: 二维数组的行宽
+    int scopeId = 0;         // 声明所在的块作用域 ID（C 的块级作用域）
     bool isStatic = false;   // static 局部：存储在堆块（R15 基址）
     bool isFnPtr = false;    // 函数指针变量
     int fnRetBytes = 0;
@@ -51,6 +52,8 @@ struct FuncInstance {
     std::map<int, VarSlot> slots;                // varId -> 槽
     std::map<std::string, int> paramVarIds;      // 参数名 -> varId
     std::map<std::string, int> localVarIds;      // 局部变量名 -> varId
+    int scopeId = 0;                             // 当前块作用域 ID
+    std::vector<int> scopeParent;                // scopeId -> 父作用域（0=函数体）
     bool bodyChecked = false;
     Stmt* compileBody = nullptr;                 // 实际编译的函数体（泛型/默认为克隆）
 };

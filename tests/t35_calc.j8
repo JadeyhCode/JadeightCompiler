@@ -1,0 +1,73 @@
+// t35: 递归下降表达式求值器（函数原型 + 块作用域 + for(;;)）
+// 标准 C：递归下降表达式求值器（词法 + 语法 + 求值）
+#include <stdio.h>
+#include <string.h>
+
+static const char* src;
+static int pos;
+static int err;
+
+static void skip_space(void) { while (src[pos] == ' ' || src[pos] == '\t') pos++; }
+
+static int parse_expr(void);
+
+static int parse_atom(void) {
+    skip_space();
+    if (src[pos] == '(') {
+        pos++;
+        int v = parse_expr();
+        skip_space();
+        if (src[pos] == ')') pos++;
+        else err = 1;
+        return v;
+    }
+    if (src[pos] == '-') { pos++; return -parse_atom(); }
+    if (src[pos] >= '0' && src[pos] <= '9') {
+        int v = 0;
+        while (src[pos] >= '0' && src[pos] <= '9') { v = v * 10 + (src[pos] - '0'); pos++; }
+        return v;
+    }
+    err = 1;
+    return 0;
+}
+
+static int parse_term(void) {
+    int v = parse_atom();
+    for (;;) {
+        skip_space();
+        char c = src[pos];
+        if (c == '*') { pos++; v = v * parse_atom(); }
+        else if (c == '/') { pos++; int d = parse_atom(); v = d ? v / d : 0; }
+        else break;
+    }
+    return v;
+}
+
+static int parse_expr(void) {
+    int v = parse_term();
+    for (;;) {
+        skip_space();
+        char c = src[pos];
+        if (c == '+') { pos++; v = v + parse_term(); }
+        else if (c == '-') { pos++; v = v - parse_term(); }
+        else break;
+    }
+    return v;
+}
+
+static int eval(const char* s) {
+    src = s; pos = 0; err = 0;
+    int v = parse_expr();
+    return err ? -999999 : v;
+}
+
+int main(void) {
+    printf("%d\n", eval("2+3*4"));
+    printf("%d\n", eval("(2+3)*4"));
+    printf("%d\n", eval("100/7"));
+    printf("%d\n", eval("-(4+6)*2"));
+    printf("%d\n", eval("1+2*3+4*5"));
+    printf("%d\n", eval("  12 * ( 3 + 4 ) - 5 "));
+    printf("%d\n", eval("2+"));
+    return 0;
+}

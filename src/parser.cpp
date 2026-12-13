@@ -404,12 +404,7 @@ DeclPtr Parser::parseFunctionOrDecl() {
     bool hasThis = false;
     if (!parseParamList(fn->params, hasThis, &fn->isVariadic)) return nullptr;
 
-    if (accept(Tok::Semicolon)) {
-        // 函数前置声明（非 extern）：暂不支持，报错
-        Diag::error(fn->loc, "function declaration without body (use 'extern' for external functions)");
-        ok_ = false;
-        return nullptr;
-    }
+    if (accept(Tok::Semicolon)) return fn;   // 函数原型（前置声明，无函数体）
     if (!at(Tok::LBrace)) {
         Diag::error(peek().loc, "expected '{' for function body");
         ok_ = false;
@@ -792,8 +787,8 @@ StmtPtr Parser::parseFor() {
         pendingUnrollFactor_ = 0;
     }
     if (!expect(Tok::LParen, "'('")) return nullptr;
-    if (accept(Tok::Semicolon)) {
-        // 无初始化
+    if (at(Tok::Semicolon)) {
+        // 无初始化（分号由下面的统一 expect(Semicolon) 消费，避免双消费）
     } else if (isTypeToken(peek()) || (peek().kind == Tok::KwEnt && peek(1).kind == Tok::Ident)) {
         s->forVar = std::make_unique<VarDeclStmt>();
         if (!parseTypeName(s->forVar->typeName, s->forVar->type)) return nullptr;

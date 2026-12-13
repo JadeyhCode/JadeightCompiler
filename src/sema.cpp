@@ -854,6 +854,7 @@ bool Sema::buildInstance(FuncSym* sym, const std::map<std::string, Type*>& env, 
     inst->fn = d;
     inst->key = key;
     inst->typeEnv = env;
+    inst->scopeParent.push_back(-1);   // scope 0 = 函数体，链终止
 
     if (!sym->isGeneric && !env.empty()) {
         Diag::error(d->loc, "function '" + d->name + "' is not generic but called with type args");
@@ -1000,6 +1001,27 @@ VarSlot* Sema::findVar(FuncInstance* inst, const std::string& name) {
         auto it2 = inst->slots.find(it->second);
         if (it2 != inst->slots.end()) return &it2->second;
     }
+    // 作用域链上最近声明的同名变量（沿 parent 链，取 id 最大者）
+    {
+        std::vector<int> chain;
+        int cur = inst->scopeId;
+        for (int guard = 0; guard < 256 && cur >= 0 && cur < static_cast<int>(inst->scopeParent.size()); ++guard) {
+            chain.push_back(cur);
+            cur = inst->scopeParent[static_cast<size_t>(cur)];
+        }
+        if (chain.empty()) chain.push_back(0);
+        if (chain.back() != 0) chain.push_back(0);
+        VarSlot* best = nullptr;
+        int bestId = -1;
+        for (auto& [sid, sl] : inst->slots) {
+            if (sl.name != name) continue;
+            bool visible = false;
+            for (int cid : chain) if (cid == sl.scopeId) { visible = true; break; }
+            if (!visible) continue;
+            if (sid > bestId) { bestId = sid; best = &sl; }
+        }
+        if (best) return best;
+    }
     auto it3 = inst->localVarIds.find(name);
     if (it3 != inst->localVarIds.end()) {
         auto it4 = inst->slots.find(it3->second);
@@ -1092,9 +1114,15 @@ bool Sema::checkBody(FuncInstance* inst, Stmt* body) {
 bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
     if (!s) return true;
     switch (s->kind) {
-        case StmtKind::Block:
+        case StmtKind::Block: {
+            const int prevScope = inst->scopeId;
+            const int newScope = static_cast<int>(inst->scopeParent.size());
+            inst->scopeParent.push_back(prevScope);
+            inst->scopeId = newScope;
             for (auto& st : s->body) checkStmt(st.get(), inst, retType);
+            inst->scopeId = prevScope;
             break;
+        }
         case StmtKind::ExprStmt:
             if (s->expr && s->expr->kind == ExprKind::Call && s->expr->callee == "printf") {
                 Expr* call = s->expr.get();
@@ -1181,9 +1209,15 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             VarDeclStmt* vd = s->varDecl.get();
             Type* t = resolveType(vd->typeName, &inst->typeEnv);
             if (t->kind == TypeKind::Err) return false;
-            if (findVar(inst, vd->name)) {
-                Diag::error(s->loc, "redeclaration of variable '" + vd->name + "'");
-                return false;
+            // C 语义：同一作用域内重复声明才报错（兄弟块/嵌套块的同名变量合法）
+            {
+                bool dup = false;
+                for (auto& [sid, sl] : inst->slots)
+                    if (sl.name == vd->name && sl.scopeId == inst->scopeId) { dup = true; break; }
+                if (dup) {
+                    Diag::error(s->loc, "redeclaration of variable '" + vd->name + "'");
+                    return false;
+                }
             }
             if (vd->arraySize > 0) {
                 t = Type::makePtr(t);   // 数组 → 指针
@@ -1217,6 +1251,7 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             vs.isStatic = vd->isStatic;
             vs.isConst = vd->isConst;
             vs.arrayDim2 = vd->arrayDim2;
+            vs.scopeId = inst->scopeId;
             int id = nextVarId_++;
             inst->slots[id] = vs;
             inst->localVarIds[vd->name] = id;
