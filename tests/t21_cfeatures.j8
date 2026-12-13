@@ -1,0 +1,48 @@
+// t21_cfeatures.j8 — C 兼容特性综合用例（近期新增能力的回归覆盖）
+#define MAGIC 7
+typedef unsigned int uint;
+enum Color { RED, GREEN = 5, BLUE };
+union U { u32 a; u32 b; };
+struct Flags { u32 lo : 4; u32 hi : 4; };
+
+
+uint pick(Color c) {
+    switch (c) {
+        case RED: return 100;
+        case GREEN: return 200;
+        default: return 300;
+    }
+}
+
+void main() {
+    // typedef + C 类型名
+    uint x = MAGIC + 1;
+    long y = -3;
+    double d = 2.5;
+    print(x); print(y); print(d);
+
+    // enum 类型用法
+    Color c = GREEN;
+    enum Color c2 = BLUE;
+    print(pick(c)); print(pick(c2)); print(sizeof(Color));
+
+    // union：成员同偏移
+    U u; u.a = 0x11223344;
+    print(u.b); print(sizeof(U));
+
+    // 位域
+    Flags f; f.lo = 0x1F; f.hi = 3;
+    print(f.lo); print(f.hi); print(sizeof(Flags));
+
+    // 数组初始化列表
+    u32 arr[4] = {1, 2, 3};
+    u32 s = 0;
+    for (u32 i = 0; i < 4; i = i + 1) { s = s + arr[i]; }
+    print(s);
+
+    // goto
+    u32 g = 0;
+    again: g = g + 1;
+    if (g < 3) { goto again; }
+    print(g);
+}

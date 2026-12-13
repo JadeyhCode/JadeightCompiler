@@ -472,10 +472,11 @@ StmtPtr Parser::parseStmt() {
     }
     if (t.kind == Tok::KwReturn) return parseReturn();
     if (t.kind == Tok::KwConst) return parseVarDecl(true);
-    // static 局部（C 兼容）：static [const] T name = const;
+    // static 局部：VM 的 R15 是参数基址寄存器（CALL 会改写），需要线程级静态区才能正确实现
     if (t.kind == Tok::Ident && t.text == "static") {
-        if (peek(1).kind == Tok::KwConst) return parseVarDecl(true, true);
-        return parseVarDecl(false, true);
+        Diag::error(t.loc, "static 局部暂不支持（需要 VM 线程级静态区；下一阶段实现）");
+        ok_ = false;
+        return nullptr;
     }
     if (isTypeToken(t)) {
         // 变量声明 vs 表达式语句（类型名开头一定是声明，因为表达式不能以类型名开头）
@@ -543,9 +544,16 @@ StmtPtr Parser::parseSwitch() {
     while (!at(Tok::RBrace) && !at(Tok::End)) {
         if (at(Tok::Ident) && peek().text == "case") {
             next();
-            if (!at(Tok::Int)) { Diag::error(peek().loc, "expected case value"); ok_ = false; return nullptr; }
+            // case 值：整数字面量 / 枚举常量 / 负字面量
+            long long cv = 0;
+            bool negCase = false;
+            if (at(Tok::Minus)) { next(); negCase = true; }
+            if (at(Tok::Int)) cv = static_cast<long long>(next().intVal);
+            else if (at(Tok::Ident) && enumConsts_.count(peek().text)) cv = enumConsts_[next().text];
+            else { Diag::error(peek().loc, "expected case value"); ok_ = false; return nullptr; }
+            if (negCase) cv = -cv;
             SwitchCase sc;
-            sc.value = next().intVal;
+            sc.value = static_cast<uint64_t>(cv);
             expect(Tok::Colon, "':'");
             parseBody(sc.body);
             s->cases.push_back(std::move(sc));
