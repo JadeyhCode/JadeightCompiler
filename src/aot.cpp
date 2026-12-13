@@ -310,6 +310,7 @@ private:
         ir_ << "declare double @log(double)\n\n";
         // 码流（数据段/字符串字面量都在里面）
         ir_ << "@j8_regs = global [16 x i64] zeroinitializer\n";
+        ir_ << "@j8_thread = global [4096 x i8] zeroinitializer\n";   // Thread 替身：静态区在偏移 192
         ir_ << "@j8_code = private constant [" << img_.code.size() << " x i8] c\""
             << hexEscape(img_.code) << "\"\n\n";
     }
@@ -1219,8 +1220,9 @@ private:
             }
             case OP_GET_ADDRS: {
                 const std::string base = tmpAssign("ptrtoint ptr @j8_code to i64");
+                const std::string thr = tmpAssign("ptrtoint ptr @j8_thread to i64");
                 pushTyped(sp, TD_U64, base);
-                pushTyped(sp + 8, TD_U64, std::to_string(0));
+                pushTyped(sp + 8, TD_U64, thr);
                 pushTyped(sp + 16, TD_U64, std::to_string(0));
                 pushTyped(sp + 24, TD_U64, std::to_string(0));
                 return false;
