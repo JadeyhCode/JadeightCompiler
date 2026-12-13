@@ -86,7 +86,7 @@ public:
         return true;
     }
 
-    static bool regAbiEnabled() { return std::getenv("J8C_AOT_REGABI") != nullptr; }   // 实验：标量函数寄存器 ABI
+    static bool regAbiEnabled() { return !std::getenv("J8C_AOT_NO_REGABI"); }   // 标量函数寄存器 ABI（默认开）
 
     // 标量签名：ret/arg ≤ 8 字节、参数/返回区不被取地址 → 可以走寄存器 ABI
     void planRegAbi() {
@@ -105,7 +105,19 @@ public:
                 if (q[0] == OP_LEA && static_cast<long>(rdLE32(q + 2)) < hdr) { ok = false; break; }
                 at += len;
             }
-            if (ok) regAbi_.insert(static_cast<int>(fi));
+            if (ok) {
+                regAbi_.insert(static_cast<int>(fi));
+                auto& pw = paramW_[static_cast<int>(fi)];
+                for (uint32_t at = f.offset; at < f.offset + f.size;) {
+                    const uint8_t* q = img_.code.data() + at;
+                    const uint32_t len = instrLen(q);
+                    if ((q[0] == OP_LOAD || q[0] == OP_STORE) && q[3] == 0) {
+                        const long off = static_cast<long>(rdLE32(q + 4));
+                        if (off >= static_cast<long>(f.retSize) && off < hdr) pw[off] = tdBytes(q[1]);
+                    }
+                    at += len;
+                }
+            }
         }
     }
 
@@ -126,6 +138,7 @@ private:
     std::set<int> regDecls_;                 // 本函数体引用到的寄存器（要发 alloca）
     std::set<int> regAbi_;                   // 标量签名函数：寄存器传参 ABI（i64 @j8rN(i64)）
     bool curRa_ = false;                     // 当前函数是否走寄存器 ABI
+    std::map<int, std::map<long, int>> paramW_;   // 函数 → (参数偏移 → 宽度)
     std::set<long> bannedSlots_;
     uint16_t curFn_ = 0;
 
@@ -464,7 +477,6 @@ private:
         // 本函数用到的 VM 寄存器（R9-R13 是运行时寄存器：bcBase/mgr/stack 等，总要同步）
         usedRegs_.clear();
         regDecls_.clear();
-        for (int r : {9, 10, 11, 12, 13}) usedRegs_.insert(r);
         // 函数体引用的寄存器（都发 alloca）；寄存器 ABI 函数只同步运行时寄存器
         const bool raNow = regAbi_.count(static_cast<int>(fi)) && regAbiEnabled() && fi != img_.entryFunc;
         for (uint32_t a2 = f.offset; a2 < f.offset + f.size;) {
@@ -479,7 +491,9 @@ private:
             if (it2 == offToLen_.end()) break;
             a2 += it2->second;
         }
-        for (int r : regDecls_) if (!raNow) usedRegs_.insert(r);
+        // VM 寄存器是线程级的：函数会跨调用用寄存器传值，所以「引用到的」都要同步
+        for (int r : regDecls_) usedRegs_.insert(r);
+        (void)raNow;
         regDecls_.insert(usedRegs_.begin(), usedRegs_.end());   // GEP/alloca 要覆盖同步集合
         const long frame = frameSize();
         const ModuleFunc& fh = img_.funcs[fi];
@@ -589,10 +603,46 @@ private:
                 if (idx >= img_.funcs.size()) { fail("CALL 目标越界"); fn_ << (curRa_ ? "  ret i64 0\n" : "  ret void\n"); return true; }
                 if (regAbi_.count(static_cast<int>(idx)) && regAbiEnabled()) {
                     const ModuleFunc& callee = img_.funcs[idx];
-                    std::string a0v;
-                    if (callee.argSize > 0) a0v = ld(TD_U64, sp + static_cast<long>(argOff));
+                    std::string a0v = "0";
+                    if (callee.argSize > 0) {
+                        std::string acc;
+                        int sh = 0;
+                        for (auto& pw : paramW_[static_cast<int>(idx)]) {
+                            const long rel = pw.first - static_cast<long>(callee.retSize);
+                            if (rel < 0 || rel >= static_cast<long>(callee.argSize)) continue;
+                            const uint8_t td = pw.second == 1 ? TD_U8 : pw.second == 2 ? TD_U16
+                                                                   : pw.second == 4 ? TD_U32 : TD_U64;
+                            const std::string v = ld(td, sp + static_cast<long>(argOff) + rel);
+                            std::string z = v;
+                            if (pw.second < 8) {
+                                z = tmp();
+                                fn_ << "  " << z << " = zext i" << (pw.second * 8) << " " << v << " to i64\n";
+                            }
+                            if (sh == 0) acc = z;
+                            else {
+                                const std::string shv = tmp();
+                                fn_ << "  " << shv << " = shl i64 " << z << ", " << sh << "\n";
+                                const std::string ov = tmp();
+                                fn_ << "  " << ov << " = or i64 " << acc << ", " << shv << "\n";
+                                acc = ov;
+                            }
+                            sh += pw.second * 8;
+                        }
+                        if (!acc.empty()) a0v = acc;
+                    }
+                    // 被调函数要从 @j8_regs 读线程级寄存器（R12/R13 等）→ 调用前同步、调用后重装
+                    if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
+                        const std::string v = tmp();
+                        fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
+                        fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
+                    }
                     const std::string rr = tmp();
                     fn_ << "  " << rr << " = call i64 @j8r" << idx << "(" << (callee.argSize > 0 ? ("i64 " + a0v) : "") << ")\n";
+                    if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
+                        const std::string v = tmp();
+                        fn_ << "  " << v << " = load i64, ptr %gr" << r << ", align 1\n";
+                        fn_ << "  store i64 " << v << ", ptr %reg" << r << ", align 1\n";
+                    }
                     if (callee.retSize == 4) {
                         const std::string tr = tmp();
                         fn_ << "  " << tr << " = trunc i64 " << rr << " to i32\n";

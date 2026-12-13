@@ -371,7 +371,8 @@ int main(int argc, char* argv[]) {
                 continue;
             }
             const std::string rt = std::string(J8_RUNTIME_DIR) + "/j8rt.c";
-            if (run("gcc -O2 -s -Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "' -lm -ldl") != 0) {
+            const char* strip = std::getenv("J8C_AOT_SYM") ? "" : "-s ";
+            if (run(std::string("gcc -O2 ") + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "' -lm -ldl") != 0) {
                 std::cerr << "j8c: 链接失败（运行时 " << rt << "）\n";
                 failed = true;
                 continue;
