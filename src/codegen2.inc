@@ -241,6 +241,14 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
             break;
         }
         case ExprKind::Binary: {
+            if (e->binOp == BinaryOp::Comma) {
+                // 逗号：左值求值后丢弃，保留右值
+                emitExpr(e->lhs.get(), inst);
+                const int lw = typeWidth(e->lhs->type);
+                if (lw > 0) em_.popD(lw);
+                emitExpr(e->rhs.get(), inst);
+                break;
+            }
             if (e->binOp == BinaryOp::LogAnd || e->binOp == BinaryOp::LogOr) {
                 std::string lCont = newLabel("sc_a");
                 std::string lSkip = newLabel("sc_b");

@@ -1452,6 +1452,9 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
             Type* lt = checkExpr(e->lhs.get(), inst);
             Type* rt = checkExpr(e->rhs.get(), inst);
             switch (e->binOp) {
+                case BinaryOp::Comma:
+                    e->type = rt;   // 逗号：类型取右操作数
+                    break;
                 case BinaryOp::LogAnd: case BinaryOp::LogOr:
                     e->type = Type::make(TypeKind::Bool);
                     break;

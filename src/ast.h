@@ -48,6 +48,7 @@ enum class BinaryOp {
     Shl, Shr, And, Or, Xor,       // 位
     Lt, Le, Gt, Ge, Eq, Ne,       // 比较
     LogAnd, LogOr,                // 逻辑
+    Comma,                        // 逗号运算符（a, b → b）
 };
 enum class AssignOp { Assign, Add, Sub, Mul, Div, Mod, Shl, Shr, And, Or, Xor };
 

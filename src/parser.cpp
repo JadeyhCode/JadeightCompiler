@@ -708,12 +708,12 @@ StmtPtr Parser::parseFor() {
         s->forVar->name = next().text;
         if (accept(Tok::Assign)) s->forVar->init = parseExpr();
     } else {
-        s->init = parseExpr();
+        s->init = parseCommaExpr();
     }
     if (!expect(Tok::Semicolon, "';'")) return nullptr;
     if (!at(Tok::Semicolon)) s->cond = parseExpr();
     if (!expect(Tok::Semicolon, "';'")) return nullptr;
-    if (!at(Tok::RParen)) s->step = parseExpr();
+    if (!at(Tok::RParen)) s->step = parseCommaExpr();
     if (!expect(Tok::RParen, "')'")) return nullptr;
     s->single = parseStmt();
     return s;
@@ -872,6 +872,19 @@ ExprPtr Parser::binary(ExprPtr lhs, Tok op, ExprPtr rhs, const SourceLoc& loc) {
 }
 
 ExprPtr Parser::parseExpr() { return parseAssign(); }
+
+ExprPtr Parser::parseCommaExpr() {
+    auto e = parseExpr();
+    while (accept(Tok::Comma)) {
+        auto rhs = parseExpr();
+        auto b = std::make_unique<Expr>(ExprKind::Binary, e->loc);
+        b->binOp = BinaryOp::Comma;
+        b->lhs = std::move(e);
+        b->rhs = std::move(rhs);
+        e = std::move(b);
+    }
+    return e;
+}
 
 ExprPtr Parser::parseAssign() {
     ExprPtr lhs = parseTernary();

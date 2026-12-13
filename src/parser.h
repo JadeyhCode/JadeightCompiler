@@ -58,6 +58,7 @@ private:
 
     // 表达式（C 优先级）
     ExprPtr parseExpr();
+    ExprPtr parseCommaExpr();   // C 逗号运算符（语句/for 子句位置）
     ExprPtr parseAssign();
     ExprPtr parseTernary();
     ExprPtr parseLogOr();
