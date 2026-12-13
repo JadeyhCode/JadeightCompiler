@@ -167,6 +167,98 @@ static bool programHasStaticLocals(const Program* prog) {
     return false;
 }
 
+// #if 条件表达式求值器（递归下降：|| && == != < <= > >= + - * / % ! 括号、defined(X)、宏值）
+struct CondEval {
+    const std::vector<Token>& ts;
+    const std::map<std::string, std::string>& macros;
+    size_t i = 0;
+    CondEval(const std::vector<Token>& t, const std::map<std::string, std::string>& m) : ts(t), macros(m) {}
+    bool at(Tok k) const { return i < ts.size() && ts[i].kind == k; }
+    Token take() { return ts[i++]; }
+    long primary() {
+        if (i >= ts.size()) return 0;
+        Token t = ts[i];
+        if (t.kind == Tok::Int) { take(); return static_cast<long>(t.intVal); }
+        if (t.kind == Tok::LParen) {
+            take();
+            long v = parseOr();
+            if (at(Tok::RParen)) take();
+            return v;
+        }
+        if (t.kind == Tok::Ident) {
+            take();
+            if (t.text == "defined") {
+                bool paren = false;
+                if (at(Tok::LParen)) { take(); paren = true; }
+                std::string nm;
+                if (i < ts.size() && ts[i].kind == Tok::Ident) nm = take().text;
+                if (paren && at(Tok::RParen)) take();
+                return macros.count(nm) ? 1 : 0;
+            }
+            auto mi = macros.find(t.text);
+            if (mi != macros.end()) {
+                char* ep = nullptr;
+                return static_cast<long>(std::strtol(mi->second.c_str(), &ep, 0));
+            }
+            return 0;
+        }
+        take();
+        return 0;
+    }
+    long unary() {
+        if (at(Tok::Bang)) { take(); return unary() ? 0 : 1; }
+        if (at(Tok::Minus)) { take(); return -unary(); }
+        if (at(Tok::Plus)) { take(); return unary(); }
+        return primary();
+    }
+    long parseMul() {
+        long v = unary();
+        while (at(Tok::Star) || at(Tok::Slash) || at(Tok::Percent)) {
+            Tok k = take().kind;
+            long r = unary();
+            if (k == Tok::Star) v *= r; else if (k == Tok::Slash) v = r ? v / r : 0; else v = r ? v % r : 0;
+        }
+        return v;
+    }
+    long parseAdd() {
+        long v = parseMul();
+        while (at(Tok::Plus) || at(Tok::Minus)) {
+            Tok k = take().kind;
+            long r = parseMul();
+            v = (k == Tok::Plus) ? v + r : v - r;
+        }
+        return v;
+    }
+    long parseRel() {
+        long v = parseAdd();
+        while (at(Tok::Lt) || at(Tok::Gt) || at(Tok::Le) || at(Tok::Ge)) {
+            Tok k = take().kind;
+            long r = parseAdd();
+            v = (k == Tok::Lt) ? (v < r) : (k == Tok::Gt) ? (v > r) : (k == Tok::Le) ? (v <= r) : (v >= r);
+        }
+        return v;
+    }
+    long parseEq() {
+        long v = parseRel();
+        while (at(Tok::EqEq) || at(Tok::BangEq)) {
+            Tok k = take().kind;
+            long r = parseRel();
+            v = (k == Tok::EqEq) ? (v == r) : (v != r);
+        }
+        return v;
+    }
+    long parseAnd() {
+        long v = parseEq();
+        while (at(Tok::AmpAmp)) { take(); long r = parseEq(); v = (v && r) ? 1 : 0; }
+        return v;
+    }
+    long parseOr() {
+        long v = parseAnd();
+        while (at(Tok::PipePipe)) { take(); long r = parseAnd(); v = (v || r) ? 1 : 0; }
+        return v;
+    }
+};
+
 // ---- 预处理：对象式宏 #define NAME value（token 级展开，字符串/注释里不受影响）----
 static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDir) {
     std::map<std::string, std::string> macros;
@@ -305,28 +397,12 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                 size_t e = txt.find_first_of(" \t", q);
                 return txt.substr(q, e == std::string::npos ? std::string::npos : e - q);
             };
-            // #if 表达式：支持整数常量与 defined(X)/!defined(X)（最小可用形式）
+            // #if 表达式：递归下降求值（常量/defined()/宏值/算术/比较/逻辑/括号）
             auto evalIfExpr = [&](const std::string& expr) -> bool {
-                std::string e = expr;
-                size_t p2 = e.find_first_not_of(" \t");
-                if (p2 == std::string::npos) return false;
-                e = e.substr(p2);
-                bool neg = false;
-                if (!e.empty() && e[0] == '!') { neg = true; e = e.substr(e.find_first_not_of(" \t!", 0)); }
-                if (e.rfind("defined", 0) == 0) {
-                    size_t q = e.find_first_not_of(" \t", 7);
-                    if (q == std::string::npos) return false;
-                    if (e[q] == '(') ++q;
-                    size_t x = e.find_first_not_of(" \t", q);
-                    size_t y = e.find_first_of(" )\t", x);
-                    const std::string nm = e.substr(x, y == std::string::npos ? std::string::npos : y - x);
-                    bool r = macros.count(nm) > 0;
-                    return neg ? !r : r;
-                }
-                char* endp = nullptr;
-                const long v = std::strtol(e.c_str(), &endp, 0);
-                bool r = v != 0;
-                return neg ? !r : r;
+                Lexer elx(expr);
+                auto ets = elx.tokenize();
+                CondEval ce(ets, macros);
+                return ce.parseOr() != 0;
             };
             auto outerActive = [&]() {
                 for (size_t ci = 0; ci + 1 < condStack.size(); ++ci) if (!condStack[ci].first) return false;
