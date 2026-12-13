@@ -16,10 +16,13 @@
 namespace j8 {
 
 // 成功时把 IR 文本写入 ir；失败时把原因写入 err（含不支持的指令/偏移）。
+// arrays: 每个函数的数组槽区域 (帧内偏移, 字节数)；这些区域单独 alloca，
+// 避免动态下标写入与标量槽别名导致标量无法被提升到寄存器。
 bool emitAotIR(const jadeight::ModuleImage& img,
                const std::vector<std::string>& externNames,
                const std::string& triple,
                std::string& ir,
-               std::string& err);
+               std::string& err,
+               const std::vector<std::vector<std::pair<long, long>>>* arrays = nullptr);
 
 } // namespace j8

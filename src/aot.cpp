@@ -61,8 +61,9 @@ std::string hexEscape(const std::vector<uint8_t>& b) {
 
 class Emitter {
 public:
-    Emitter(const ModuleImage& img, const std::vector<std::string>& ext, const std::string& triple)
-        : img_(img), ext_(ext), triple_(triple) {}
+    Emitter(const ModuleImage& img, const std::vector<std::string>& ext, const std::string& triple,
+            const std::vector<std::vector<std::pair<long, long>>>* arrays)
+        : img_(img), ext_(ext), triple_(triple), arrays_(arrays) {}
 
     bool run(std::string& out, std::string& err) {
         if (getenv("J8_AOT_DUMP")) {
@@ -190,12 +191,23 @@ private:
     std::map<int, std::map<long, int>> paramW_;   // 函数 → (参数偏移 → 宽度)
     std::set<long> bannedSlots_;
     uint16_t curFn_ = 0;
+    const std::vector<std::vector<std::pair<long, long>>>* arrays_ = nullptr;  // 每函数的数组区域
+    std::vector<std::pair<long, long>> curArrays_;                            // 当前函数的数组区域
+    std::map<long, int> arrayIdx_;                                            // 区域起始偏移 → alloca 下标
 
     void fail(const std::string& msg) { if (err_.empty()) err_ = msg; }
     long frameSize() const { return frameBytes_ + kSlack; }
 
     // ---------------- 基本发射 ----------------
     std::string gep(long off) {
+        // 落在数组区域内的静态偏移：用该数组自己的 alloca（解除与标量槽的别名）
+        for (auto& [aoff, aw] : curArrays_) {
+            if (off >= aoff && off < aoff + aw) {
+                fn_ << "  %p" << (gepN_++) << " = getelementptr i8, ptr %arr" << arrayIdx_[aoff]
+                    << ", i64 " << (off - aoff) << "\n";
+                return "%p" + std::to_string(gepN_ - 1);
+            }
+        }
         fn_ << "  %p" << (gepN_++) << " = getelementptr i8, ptr %frame, i64 " << off << "\n";
         return "%p" + std::to_string(gepN_ - 1);
     }
@@ -554,6 +566,19 @@ private:
             fn_ << "define void @j8f" << fi << "(ptr %in, ptr %out) {\n";
         fn_ << "entry:\n";
         fn_ << "  %frame = alloca [" << frame << " x i8], align 1\n";
+        // 数组槽区域：独立 alloca（否则动态下标访问会与标量槽别名，标量无法进寄存器）
+        curArrays_.clear();
+        arrayIdx_.clear();
+        if (arrays_ && fi < arrays_->size()) {
+            int k = 0;
+            for (auto& [aoff, aw] : (*arrays_)[fi]) {
+                if (aw <= 0) continue;
+                curArrays_.push_back({aoff, aw});
+                arrayIdx_[aoff] = k;
+                fn_ << "  %arr" << k << " = alloca [" << aw << " x i8], align 1\n";
+                ++k;
+            }
+        }
         for (auto& kv : slotPtr_) {
             const int w = slotWidth_.count(kv.first) ? slotWidth_[kv.first] : 0;
             if (w > 0) {
@@ -1160,8 +1185,9 @@ private:
 }  // namespace
 
 bool emitAotIR(const ModuleImage& img, const std::vector<std::string>& externNames,
-               const std::string& triple, std::string& ir, std::string& err) {
-    Emitter e(img, externNames, triple);
+               const std::string& triple, std::string& ir, std::string& err,
+               const std::vector<std::vector<std::pair<long, long>>>* arrays) {
+    Emitter e(img, externNames, triple, arrays);
     return e.run(ir, err);
 }
 

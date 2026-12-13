@@ -455,7 +455,17 @@ int main(int argc, char* argv[]) {
             const std::string& triple = job.second;
             const std::string outPath = explicitTargets ? (baseOut + "-" + tag) : baseOut;
             std::string ir, aerr;
-            if (!j8::emitAotIR(img, extNames, triple, ir, aerr)) {
+            std::vector<std::vector<std::pair<long, long>>> arrayRegions;
+            for (auto* inst : sema.instances) {
+                std::vector<std::pair<long, long>> regs;
+                for (auto& [vid, vs] : inst->slots) {
+                    if (vs.isArray && !vs.isStatic && vs.width > 0 && !vs.isFnPtr) {
+                        regs.push_back({static_cast<long>(vs.offset), static_cast<long>(vs.width)});
+                    }
+                }
+                arrayRegions.push_back(std::move(regs));
+            }
+            if (!j8::emitAotIR(img, extNames, triple, ir, aerr, &arrayRegions)) {
                 std::cerr << "j8c: AOT(" << tag << ") 失败：" << aerr << "\n";
                 failed = true;
                 continue;
