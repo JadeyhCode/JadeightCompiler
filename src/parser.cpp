@@ -538,6 +538,8 @@ StmtPtr Parser::parseBlock() {
         StmtPtr st = parseStmt();
         if (!st) { ok_ = false; break; }
         s->body.push_back(std::move(st));
+        for (auto& extra : pendingStmts_) s->body.push_back(std::move(extra));
+        pendingStmts_.clear();
         if (pos_ == before) {   // 错误恢复：保证至少前进一个 token，避免死循环
             Diag::error(peek().loc, "unexpected token");
             next();
@@ -729,10 +731,7 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
                 lit->intVal = static_cast<unsigned char>(st.text[k]);
                 s->varDecl->fieldInits.push_back(std::move(lit));
             }
-            expect(Tok::Semicolon, "';'");
-            return s;
-        }
-        if (at(Tok::LBrace)) {
+        } else if (at(Tok::LBrace)) {
             // 结构体初始化 {a, b, ...}
             next();
             while (!at(Tok::RBrace) && !at(Tok::End)) {
@@ -743,6 +742,40 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
         } else {
             s->varDecl->init = parseExpr();
         }
+    }
+    // C 多声明符：u32 i = 0, j = 9; —— 额外声明符作为同级语句交给 parseBlock
+    while (accept(Tok::Comma)) {
+        auto extra = std::make_unique<Stmt>(StmtKind::VarDecl, peek().loc);
+        extra->varDecl = std::make_unique<VarDeclStmt>();
+        extra->varDecl->isConst = s->varDecl->isConst;
+        extra->varDecl->isStatic = s->varDecl->isStatic;
+        extra->varDecl->typeName = s->varDecl->typeName;
+        if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; break; }
+        extra->varDecl->name = next().text;
+        if (accept(Tok::LBracket)) {
+            if (at(Tok::Int)) extra->varDecl->arraySize = static_cast<int>(next().intVal);
+            expect(Tok::RBracket, "']'");
+        }
+        if (accept(Tok::Assign)) {
+            if (extra->varDecl->arraySize > 0 && at(Tok::Str)) {
+                const Token st = next();
+                for (size_t k = 0; k < std::min<size_t>(st.text.size(), static_cast<size_t>(extra->varDecl->arraySize)); ++k) {
+                    auto lit = std::make_unique<Expr>(ExprKind::IntLit, st.loc);
+                    lit->intVal = static_cast<unsigned char>(st.text[k]);
+                    extra->varDecl->fieldInits.push_back(std::move(lit));
+                }
+            } else if (at(Tok::LBrace)) {
+                next();
+                while (!at(Tok::RBrace) && !at(Tok::End)) {
+                    extra->varDecl->fieldInits.push_back(parseExpr());
+                    if (!accept(Tok::Comma)) break;
+                }
+                expect(Tok::RBrace, "'}'");
+            } else {
+                extra->varDecl->init = parseExpr();
+            }
+        }
+        pendingStmts_.push_back(std::move(extra));
     }
     expect(Tok::Semicolon, "';'");
     return s;

@@ -33,7 +33,8 @@ struct Outer { struct Inner in; u32 w; };
 struct Inner { u32 v; };
 struct Outer { struct Inner in; u32 w; };
 u32 struct_prefix() { struct Outer o; o.in.v = 5; o.w = 6; return o.in.v + o.w; }
-void main() { print(struct_prefix()); 
+u32 multi_decl() { u32 a = 3, b = 4, c[2] = "xy"; return a + b + c[0]; }
+void main() { print(multi_decl());  print(struct_prefix()); 
     // typedef + C 类型名
     uint x = MAGIC + 1;
     long y = -3;
