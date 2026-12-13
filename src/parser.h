@@ -1,6 +1,7 @@
 // parser.h — J8 语法分析器
 #pragma once
 
+#include <map>
 #include <set>
 #include <vector>
 
@@ -19,6 +20,7 @@ public:
 private:
     std::vector<Token> toks_;
     size_t pos_ = 0;
+    std::map<std::string, std::string> typedefs_;   // typedef 别名（C 兼容）
     bool ok_ = true;
 
     const Token& peek(size_t off = 0) const;

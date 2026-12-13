@@ -26,6 +26,7 @@ bool Parser::isTypeToken(const Token& t) const {
             return true;
         case Tok::Ident: {
             const std::string& s = t.text;
+            if (typedefs_.count(s)) return true;
             return s == "u8" || s == "u16" || s == "u32" || s == "u64" ||
                    s == "i8" || s == "i16" || s == "i32" || s == "i64" ||
                    s == "f32" || s == "f64" || s == "bool" || s == "char";
@@ -41,7 +42,14 @@ bool Parser::parseTypeName(std::string& out, Type*& resolved) {
     std::string base;
     if (t.kind == Tok::KwVoid) { base = "void"; next(); }
     else if (t.kind == Tok::KwEnt) { base = "ent"; next(); }
-    else if (t.kind == Tok::Ident) { base = t.text; next(); }
+    else if (t.kind == Tok::Ident) {
+        base = t.text; next();
+        for (int guard = 0; guard < 8; ++guard) {   // typedef 别名展开
+            auto it = typedefs_.find(base);
+            if (it == typedefs_.end()) break;
+            base = it->second;
+        }
+    }
     else return false;
 
     while (at(Tok::Star)) {
@@ -135,6 +143,18 @@ std::unique_ptr<Program> Parser::parseProgram() {
                 size_t d = txt.find_first_of("0123456789", u + 6);
                 if (d != std::string::npos) pendingUnrollFactor_ = std::atoi(txt.c_str() + d);
             }
+            continue;
+        }
+        // typedef <type> <alias>;（C 兼容）
+        if (at(Tok::Ident) && peek().text == "typedef") {
+            next();
+            std::string tn; Type* res = nullptr;
+            if (!parseTypeName(tn, res)) { ok_ = false; break; }
+            if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected typedef name"); ok_ = false; break; }
+            const std::string alias = next().text;
+            expect(Tok::Semicolon, "';'");
+            typedefs_[alias] = tn;
+            if (!ok_) break;
             continue;
         }
         DeclPtr d = parseFunctionOrDecl();
@@ -428,9 +448,14 @@ StmtPtr Parser::parseBlock() {
             }
             continue;
         }
+        const size_t before = pos_;
         StmtPtr st = parseStmt();
         if (!st) { ok_ = false; break; }
         s->body.push_back(std::move(st));
+        if (pos_ == before) {   // 错误恢复：保证至少前进一个 token，避免死循环
+            Diag::error(peek().loc, "unexpected token");
+            next();
+        }
     }
     expect(Tok::RBrace, "'}'");
     return s;
