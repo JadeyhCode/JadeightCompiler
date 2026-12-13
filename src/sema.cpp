@@ -974,6 +974,21 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             inst->localVarIds[vd->name] = id;
             vd->varId = id;
             if (!vd->fieldInits.empty()) {
+                if (vd->arraySize > 0) {
+                    // 数组初始化列表：T name[N] = { ... }
+                    if (vd->fieldInits.size() > static_cast<size_t>(vd->arraySize)) {
+                        Diag::error(s->loc, "too many initializers for array '" + vd->name + "'");
+                        return false;
+                    }
+                    Type* elem = (t->kind == TypeKind::Ptr) ? t->pointee : t;
+                    for (auto& fi : vd->fieldInits) {
+                        Type* it = checkExpr(fi.get(), inst);
+                        if (!checkAssignable(elem, it, s->loc)) {
+                            Diag::error(s->loc, "array element type mismatch in '" + vd->name + "'");
+                        }
+                    }
+                    break;
+                }
                 if (!t->isStruct()) {
                     Diag::error(s->loc, "field initializer list requires struct type '" + t->str() + "'");
                     return false;

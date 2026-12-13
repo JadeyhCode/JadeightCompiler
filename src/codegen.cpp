@@ -612,7 +612,24 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
             if (!vs) break;
             int off = vs->offset;
             Type* t = vd->type;
-            if (!vd->fieldInits.empty()) {
+            if (!vd->fieldInits.empty() && vd->arraySize > 0) {
+                // 数组初始化列表：逐元素写入，其余清零
+                Type* elem = (t->kind == TypeKind::Ptr) ? t->pointee : t;
+                int ew = typeWidth(elem);
+                if (ew <= 0) ew = 8;
+                for (int i = 0; i < vd->arraySize; ++i) {
+                    if (static_cast<size_t>(i) < vd->fieldInits.size()) {
+                        emitExpr(vd->fieldInits[static_cast<size_t>(i)].get(), inst);
+                        coerceOnStack(vd->fieldInits[static_cast<size_t>(i)]->type, elem, inst);
+                        popReg(0, ew);
+                        storeSlot(0, ew, off + i * ew);
+                    } else {
+                        pushConst(ew, 0);
+                        popReg(0, ew);
+                        storeSlot(0, ew, off + i * ew);
+                    }
+                }
+            } else if (!vd->fieldInits.empty()) {
                 Decl* sd = sema_->structs[t->name];
                 for (size_t i = 0; i < vd->fieldInits.size() && i < sd->fields.size(); ++i) {
                     emitExpr(vd->fieldInits[i].get(), inst);
