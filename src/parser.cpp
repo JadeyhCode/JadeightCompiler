@@ -164,7 +164,10 @@ std::unique_ptr<Program> Parser::parseProgram() {
         // enum [Name] { A, B = 3, ... };（C 兼容：常量在表达式里按字面量替换）
         if (at(Tok::Ident) && peek().text == "enum") {
             next();
-            if (at(Tok::Ident) && at(Tok::LBrace, 1)) next();
+            if (at(Tok::Ident) && at(Tok::LBrace, 1)) {
+                typedefs_[peek().text] = "i32";   // 枚举名作为类型别名（C 的 enum 即 int）
+                next();
+            }
             if (!expect(Tok::LBrace, "'{'")) { ok_ = false; break; }
             long long ev = 0;
             while (!at(Tok::RBrace) && !at(Tok::End)) {
@@ -634,6 +637,8 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
     s->varDecl->isStatic = isStatic;
     if (isStatic) next(); // static
     if (isConst) next(); // const
+    // C 风格 `enum Name x;`：跳过 enum 前缀
+    if (at(Tok::Ident) && peek().text == "enum" && peek(1).kind == Tok::Ident) next();
     if (!parseTypeName(s->varDecl->typeName, s->varDecl->type)) {
         ok_ = false;
         return nullptr;
