@@ -53,6 +53,13 @@ Stmt* cloneStmt(const Stmt* s) {
     }
     n->step = ExprPtr(cloneExpr(s->step.get()));
     n->expr = ExprPtr(cloneExpr(s->expr.get()));
+    for (auto& c : s->cases) {
+        SwitchCase nc;
+        nc.value = c.value;
+        nc.body = StmtPtr(cloneStmt(c.body.get()));
+        n->cases.push_back(std::move(nc));
+    }
+    n->defaultBody = StmtPtr(cloneStmt(s->defaultBody.get()));
     if (s->varDecl) {
         n->varDecl = std::make_unique<VarDeclStmt>();
         n->varDecl->name = s->varDecl->name;
@@ -229,6 +236,8 @@ static void substVarsInStmt(Stmt* s) {
     if (s->forVar && s->forVar->init) { Expr* r = substVarConsts(s->forVar->init.get()); if (r != s->forVar->init.get()) s->forVar->init = ExprPtr(r); }
     for (auto& b : s->body) substVarsInStmt(b.get());
     substVarsInStmt(s->single.get());
+    for (auto& c : s->cases) substVarsInStmt(c.body.get());
+    substVarsInStmt(s->defaultBody.get());
 }
 
 // 清除表达式内所有 VarRef 的 constVal 标记（循环条件/步进禁止用传播常量折叠）
@@ -270,6 +279,10 @@ void Optimizer::foldFunctionBody(Stmt* s) {
         foldFunctionBody(s->single.get());
     } else if (s->kind == StmtKind::Block) {
         for (auto& b : s->body) foldFunctionBody(b.get());
+    } else if (s->kind == StmtKind::Switch) {
+        if (s->cond) { Expr* _r = foldExpr(s->cond.get()); if (_r != s->cond.get()) s->cond = ExprPtr(_r); };
+        for (auto& c : s->cases) foldFunctionBody(c.body.get());
+        foldFunctionBody(s->defaultBody.get());
     }
 }
 
@@ -330,7 +343,8 @@ void Optimizer::propagateStmts(std::vector<StmtPtr>& stmts, std::map<std::string
                 break;
             }
             case StmtKind::Try:
-                known.clear();   // try/catch 的走向不确定：保守处理
+            case StmtKind::Switch:
+                known.clear();   // 走向不确定：保守处理
                 break;
             case StmtKind::If: case StmtKind::While: case StmtKind::DoWhile:
             case StmtKind::For: {
@@ -431,6 +445,11 @@ void Optimizer::dceStmts(std::vector<StmtPtr>& stmts, FuncInstance* inst) {
             case StmtKind::Block: {
                 dceStmts(s->body, inst);
                 if (s->body.empty()) keep = false;
+                break;
+            }
+            case StmtKind::Switch: {
+                for (auto& c : s->cases) dceStmts(c.body->body, inst);
+                if (s->defaultBody) dceStmts(s->defaultBody->body, inst);
                 break;
             }
             case StmtKind::If: {
@@ -793,6 +812,10 @@ void Optimizer::markKnownVarsInStmt(Stmt* s, const std::map<std::string, ConstVa
                s->kind == StmtKind::For) {
         markKnownVars(s->cond.get(), known);
         markKnownVarsInStmt(s->single.get(), known);
+    } else if (s->kind == StmtKind::Switch) {
+        markKnownVars(s->cond.get(), known);
+        for (auto& c : s->cases) markKnownVarsInStmt(c.body.get(), known);
+        markKnownVarsInStmt(s->defaultBody.get(), known);
     } else if (s->kind == StmtKind::Block) {
         for (auto& b : s->body) markKnownVarsInStmt(b.get(), known);
     }

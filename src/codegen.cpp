@@ -753,6 +753,42 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
             loopStack_.pop_back();
             break;
         }
+        case StmtKind::Switch: {
+            Type* ct = s->cond->type;
+            int w = typeWidth(ct);
+            if (w <= 0) w = 4;
+            const std::string lEnd = newLabel("swend");
+            const std::string lDef = s->defaultBody ? newLabel("swdef") : lEnd;
+            emitExpr(s->cond.get(), inst);
+            popReg(0, w);
+            const int base = tempOffset(inst, 0);
+            storeSlot(0, w, base);
+            std::vector<std::string> labels;
+            for (size_t i = 0; i < s->cases.size(); ++i) labels.push_back(newLabel("case"));
+            for (size_t i = 0; i < s->cases.size(); ++i) {
+                const std::string lNext = newLabel("chk");
+                loadSlot(0, w, base);
+                pushReg(0, w);
+                pushConst(w, s->cases[i].value);
+                insCmp(CMP_EQ, opCmpEQ(vmNum(ct)));
+                branchOnFlag(labels[i], lNext);
+                label(lNext);
+            }
+            jumpTo(lDef);
+            const std::string contT = loopStack_.empty() ? lEnd : loopStack_.back().second;
+            loopStack_.emplace_back(lEnd, contT);
+            for (size_t i = 0; i < s->cases.size(); ++i) {
+                label(labels[i]);
+                emitStmt(s->cases[i].body.get(), inst);
+            }
+            loopStack_.pop_back();
+            if (s->defaultBody) {
+                label(lDef);
+                emitStmt(s->defaultBody.get(), inst);
+            }
+            label(lEnd);
+            break;
+        }
         case StmtKind::Break: {
             if (!loopStack_.empty()) jumpTo(loopStack_.back().first);
             break;

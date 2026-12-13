@@ -98,6 +98,12 @@ struct Expr {
 enum class StmtKind {
     Block, ExprStmt, If, While, DoWhile, For, Break, Continue, Return, VarDecl, Empty,
     Try,   // try <single> catch <catchBody>：运行期错误跳进 catch
+    Switch, // switch (e) { case v: ... default: ... }
+};
+
+struct SwitchCase {
+    uint64_t value = 0;
+    StmtPtr body;
 };
 
 struct VarDeclStmt {
@@ -127,6 +133,9 @@ struct Stmt {
     // #pragma unroll N（附着在 For 上）
     bool hasUnrollPragma = false;
     int unrollFactor = 0;
+    // switch
+    std::vector<SwitchCase> cases;
+    StmtPtr defaultBody;
     // 循环标签（优化/代码生成用）
     std::string loopId;
 

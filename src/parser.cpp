@@ -420,6 +420,7 @@ DeclPtr Parser::parseExtern() {
 StmtPtr Parser::parseStmt() {
     const Token& t = peek();
     if (t.kind == Tok::LBrace) return parseBlock();
+    if (t.kind == Tok::Ident && t.text == "switch") return parseSwitch();
     if (t.kind == Tok::KwIf) return parseIf();
     if (t.kind == Tok::KwTry) return parseTry();
     if (t.kind == Tok::KwWhile) return parseWhile();
@@ -477,6 +478,48 @@ StmtPtr Parser::parseBlock() {
             Diag::error(peek().loc, "unexpected token");
             next();
         }
+    }
+    expect(Tok::RBrace, "'}'");
+    return s;
+}
+
+StmtPtr Parser::parseSwitch() {
+    auto s = std::make_unique<Stmt>(StmtKind::Switch, next().loc);   // switch
+    if (!expect(Tok::LParen, "'('")) return nullptr;
+    s->cond = parseExpr();
+    if (!expect(Tok::RParen, "')'")) return nullptr;
+    if (!expect(Tok::LBrace, "'{'")) return nullptr;
+    auto parseBody = [&](StmtPtr& out) {
+        auto blk = std::make_unique<Stmt>(StmtKind::Block, peek().loc);
+        while (!at(Tok::RBrace) && !at(Tok::End) &&
+               !(at(Tok::Ident) && (peek().text == "case" || peek().text == "default"))) {
+            const size_t before = pos_;
+            StmtPtr bst = parseStmt();
+            if (!bst) { ok_ = false; break; }
+            blk->body.push_back(std::move(bst));
+            if (pos_ == before) next();
+        }
+        out = std::move(blk);
+    };
+    while (!at(Tok::RBrace) && !at(Tok::End)) {
+        if (at(Tok::Ident) && peek().text == "case") {
+            next();
+            if (!at(Tok::Int)) { Diag::error(peek().loc, "expected case value"); ok_ = false; return nullptr; }
+            SwitchCase sc;
+            sc.value = next().intVal;
+            expect(Tok::Colon, "':'");
+            parseBody(sc.body);
+            s->cases.push_back(std::move(sc));
+        } else if (at(Tok::Ident) && peek().text == "default") {
+            next();
+            expect(Tok::Colon, "':'");
+            parseBody(s->defaultBody);
+        } else {
+            Diag::error(peek().loc, "expected case/default");
+            ok_ = false;
+            return nullptr;
+        }
+        if (!ok_) return nullptr;
     }
     expect(Tok::RBrace, "'}'");
     return s;

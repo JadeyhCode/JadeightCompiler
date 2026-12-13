@@ -996,6 +996,13 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             for (auto& st : s->body) checkStmt(st.get(), inst, retType);
             break;
         }
+        case StmtKind::Switch: {
+            Type* ct = checkExpr(s->cond.get(), inst);
+            if (ct && !ct->isNumeric()) Diag::error(s->loc, "switch condition must be integer");
+            for (auto& c : s->cases) checkStmt(c.body.get(), inst, retType);
+            if (s->defaultBody) checkStmt(s->defaultBody.get(), inst, retType);
+            break;
+        }
         case StmtKind::Try: {
             checkStmt(s->single.get(), inst, retType);
             checkStmt(s->catchBody.get(), inst, retType);
