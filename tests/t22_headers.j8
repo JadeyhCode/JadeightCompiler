@@ -1,0 +1,20 @@
+// t22_headers.j8 — 内置系统头最小子集（stdint/stdbool/stddef/limits）
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <limits.h>
+
+uint32_t twice(uint32_t v) { return v * 2; }
+
+void main() {
+    uint8_t a = 200;
+    int16_t b = -1000;
+    uint64_t c = 1234567890123;
+    size_t n = 42;
+    bool ok = true;
+    print(a); print(b); print(c); print(n); print(ok);
+    print(twice(INT16_MAX));
+    print(INT32_MIN);
+    print(sizeof(int64_t));
+    print(sizeof(size_t));
+}

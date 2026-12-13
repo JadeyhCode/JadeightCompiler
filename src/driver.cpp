@@ -200,11 +200,58 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                 continue;   // 宏定义行本身不进入语法
             }
             if (txt.rfind("include", 0) == 0) {
-                // #include "本地文件"：相对主输入目录读入并递归处理（系统头文件除外）
+                // 内置系统头（常见标准头的最小子集）：注入标准定义，不需要真实文件
+                {
+                    const size_t lt = txt.find('<');
+                    const size_t gt = txt.find('>');
+                    if (lt != std::string::npos && gt != std::string::npos && gt > lt) {
+                        const std::string hdr = txt.substr(lt + 1, gt - lt - 1);
+                        static const std::map<std::string, std::string> kBuiltin = {
+                            {"stdint.h",
+                             "typedef unsigned char uint8_t;\n"
+                             "typedef unsigned short uint16_t;\n"
+                             "typedef unsigned int uint32_t;\n"
+                             "typedef unsigned long long uint64_t;\n"
+                             "typedef signed char int8_t;\n"
+                             "typedef short int16_t;\n"
+                             "typedef int int32_t;\n"
+                             "typedef long long int64_t;\n"
+                             "typedef uint64_t uintptr_t;\n"
+                             "typedef int64_t intptr_t;\n"
+                             "#define UINT8_MAX 255\n#define UINT16_MAX 65535\n"
+                             "#define UINT32_MAX 4294967295\n#define UINT64_MAX 18446744073709551615\n"
+                             "#define INT8_MAX 127\n#define INT16_MAX 32767\n"
+                             "#define INT32_MAX 2147483647\n#define INT64_MAX 9223372036854775807\n"
+                             "#define INT8_MIN (-127-1)\n#define INT16_MIN (-32767-1)\n"
+                             "#define INT32_MIN (-2147483647-1)\n#define INT64_MIN (-9223372036854775807-1)\n"},
+                            {"stdbool.h", "#define true 1\n#define false 0\n"},
+                            {"stddef.h",
+                             "typedef unsigned long long size_t;\n"
+                             "typedef long long ptrdiff_t;\n"
+                             "#define NULL 0\n#define offsetof(T, m) 0\n"},
+                            {"limits.h",
+                             "#define CHAR_BIT 8\n#define INT_MAX 2147483647\n"
+                             "#define INT_MIN (-2147483647-1)\n#define UINT_MAX 4294967295\n"
+                             "#define LONG_MAX 9223372036854775807\n"
+                             "#define LONG_MIN (-9223372036854775807-1)\n"},
+                        };
+                        auto bi = kBuiltin.find(hdr);
+                        if (bi != kBuiltin.end()) {
+                            Lexer lx2(bi->second);
+                            auto sub2 = lx2.tokenize();
+                            if (!lx2.ok()) { Diag::error(t.loc, "内置头注入失败: " + hdr); return false; }
+                            if (!processTokens(sub2, depth + 1)) return false;
+                            continue;
+                        }
+                        Diag::error(t.loc, "系统头 <" + hdr + "> 暂不支持（仅内置 stdint/stdbool/stddef/limits 的最小子集）");
+                        return false;
+                    }
+                }
+                // #include "本地文件"：相对主输入目录读入并递归处理
                 size_t q1 = txt.find('"');
                 size_t q2 = txt.rfind('"');
                 if (q1 == std::string::npos || q2 <= q1) {
-                    Diag::error(t.loc, "#include 仅支持 \"本地文件\"（系统头文件暂不支持）");
+                    Diag::error(t.loc, "#include 仅支持 \"本地文件\" 或内置系统头");
                     return false;
                 }
                 if (depth > 16) { Diag::error(t.loc, "#include 嵌套过深"); return false; }
