@@ -224,7 +224,8 @@ private:
     std::map<std::string, int> staticOff_;                 // 实例::变量 → 静态块内偏移
     std::map<int, std::vector<uint8_t>> staticData_;       // 偏移 → 初始字节
     int staticTotal_ = 0;
-    void planStatics();  // break, continue
+    void planStatics();
+    void pushStaticsBase(FuncInstance* inst);   // 压入 t->statics（线程级静态区基址）  // break, continue
 };
 
 } // namespace j8

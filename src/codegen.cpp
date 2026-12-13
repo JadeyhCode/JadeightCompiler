@@ -534,16 +534,27 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
         // 不会与局部槽共用同一段地址（否则 AOT 里 u64 压栈与 u32 局部槽会混宽）。
         ins(OP_STACK_ALLOC, std::to_string(inst->retBytes + inst->paramBytes + inst->localBytes),
             "frame: ret+params+locals");
-        // static 局部：堆块（R15 基址）+ 一次性初始化
+        ins(OP_GET_ADDRS);
+        insT(OP_POP_REG, kRegPop(VmNum::U64), "R11", "mgr");
+        insT(OP_POP_REG, kRegPop(VmNum::U64), "R10", "&Thread");
+        insT(OP_POP_REG, kRegPop(VmNum::U64), "R9", "sizeAddr");
+        insT(OP_POP_REG, kRegPop(VmNum::U64), "R12", "bcBase -> R12");
+        // static 局部：线程级静态区（t->statics，偏移见 kStaticsOff）+ 一次性初始化
         if (staticTotal_ > 0) {
             const int pslot = tempOffset(inst, 0);
             ins(OP_NEW_ARRAY, std::to_string(staticTotal_) + " " + std::to_string(pslot), "static block");
-            insT(OP_LOAD, kRegLoad(VmNum::U64), "R15, 0, " + std::to_string(pslot), "static base -> R15");
+            // t->statics = block
+            pushReg(10, 8);                                   // &Thread
+            pushConst(8, 192);                                // kStaticsOff
+            insT(OP_ADD, TD_PTR);
+            popReg(0, 8);
+            storeSlot(0, 8, tempOffset(inst, 1));
+            loadSlot(0, 8, pslot);                            // block 指针
+            storePtr(0, 8, tempOffset(inst, 1));
+            // 初始值
             for (auto& [soff, bytes] : staticData_) {
-                ins(OP_MOV, "R0, R15");                             // R0 = R15（MOV 无 TD）
-                insT(OP_MOVI, kRegMovi(VmNum::U64), "R1, " + std::to_string(soff + 0 == 0 ? 0 : soff));
-                pushReg(0, 8);
-                pushReg(1, 8);
+                pushStaticsBase(inst);                        // t->statics
+                pushConst(8, static_cast<uint64_t>(soff));
                 insT(OP_ADD, TD_PTR);
                 popReg(0, 8);
                 storeSlot(0, 8, tempOffset(inst, 1));
@@ -555,11 +566,6 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
                 storePtr(0, w, tempOffset(inst, 1));
             }
         }
-        ins(OP_GET_ADDRS);
-        insT(OP_POP_REG, kRegPop(VmNum::U64), "R11", "mgr");
-        insT(OP_POP_REG, kRegPop(VmNum::U64), "R10", "ds");
-        insT(OP_POP_REG, kRegPop(VmNum::U64), "R9", "sizeAddr");
-        insT(OP_POP_REG, kRegPop(VmNum::U64), "R12", "bcBase -> R12");
         em_.comment("初始化 ECS world");
         ins(OP_NEW_ARRAY, std::to_string(sema_->worldBytes) + " 0", "world heap");
         insT(OP_LOAD, kRegLoad(VmNum::U64), "R13, 0, 0", "worldPtr -> R13");

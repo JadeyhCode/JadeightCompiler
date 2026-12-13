@@ -472,11 +472,10 @@ StmtPtr Parser::parseStmt() {
     }
     if (t.kind == Tok::KwReturn) return parseReturn();
     if (t.kind == Tok::KwConst) return parseVarDecl(true);
-    // static 局部：VM 的 R15 是参数基址寄存器（CALL 会改写），需要线程级静态区才能正确实现
+    // static 局部（C 兼容）：static [const] T name = const;（存在线程级静态区）
     if (t.kind == Tok::Ident && t.text == "static") {
-        Diag::error(t.loc, "static 局部暂不支持（需要 VM 线程级静态区；下一阶段实现）");
-        ok_ = false;
-        return nullptr;
+        if (peek(1).kind == Tok::KwConst) return parseVarDecl(true, true);
+        return parseVarDecl(false, true);
     }
     if (isTypeToken(t)) {
         // 变量声明 vs 表达式语句（类型名开头一定是声明，因为表达式不能以类型名开头）

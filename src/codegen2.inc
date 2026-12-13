@@ -143,14 +143,14 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
             if (vs->isStatic) {
                 auto so = staticOff_.find(inst->key + "::" + vs->name);
                 if (so == staticOff_.end()) { pushConst(8, 0); break; }
-                pushReg(15, 8);
+                pushStaticsBase(inst);
                 pushConst(8, static_cast<uint64_t>(so->second));
                 insT(OP_ADD, TD_PTR);
                 int w = typeWidth(t);
                 if (w <= 0) w = 8;
                 popReg(0, 8);
-                storeSlot(0, 8, tempOffset(inst, 0));
-                loadPtr(0, w, tempOffset(inst, 0));
+                storeSlot(0, 8, tempOffset(inst, 1));
+                loadPtr(0, w, tempOffset(inst, 1));
                 pushReg(0, w);
                 break;
             }
@@ -387,7 +387,7 @@ void CodeGen::emitAddress(Expr* e, FuncInstance* inst) {
             if (vs->isStatic) {
                 auto so = staticOff_.find(inst->key + "::" + vs->name);
                 if (so == staticOff_.end()) { pushConst(8, 0); break; }
-                pushReg(15, 8);
+                pushStaticsBase(inst);
                 pushConst(8, static_cast<uint64_t>(so->second));
                 insT(OP_ADD, TD_PTR);
                 break;
@@ -695,6 +695,17 @@ int CodeGen::bitWidthOfMember(Expr* e) {
     for (auto& f : sd->fields)
         if (f.name == e->name) return f.bitWidth;
     return 0;
+}
+
+void CodeGen::pushStaticsBase(FuncInstance* inst) {
+    // t->statics：R10 持有 &Thread（main 初始化时由 GET_ADDRS 弹出）
+    pushReg(10, 8);
+    pushConst(8, 192);                      // kStaticsOff（与 Jadeight2.cpp/vm.h 的 Thread 布局一致）
+    insT(OP_ADD, TD_PTR);
+    popReg(0, 8);
+    storeSlot(0, 8, tempOffset(inst, 0));
+    loadPtr(0, 8, tempOffset(inst, 0));
+    pushReg(0, 8);
 }
 
 void CodeGen::emitAssign(Expr* e, FuncInstance* inst) {
