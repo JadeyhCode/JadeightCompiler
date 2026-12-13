@@ -600,6 +600,19 @@ void Sema::buildHelpers() {
 
 // ==================== 建表 ====================
 void Sema::buildTables() {
+    // 反射所需的编译期注入全局：函数名表地址、模块字节码基址（prologue 里填值）
+    for (const char* gname : {"__j8_fntab", "__j8_bcbase"}) {
+        if (std::getenv("J8_NO_REFLGLOB")) break;
+        bool exists = false;
+        for (auto& d : prog_->decls)
+            if (d->kind == DeclKind::Var && d->name == gname) { exists = true; break; }
+        if (exists) continue;
+        auto gd = std::make_unique<Decl>(DeclKind::Var, SourceLoc{});
+        gd->name = gname;
+        gd->retTypeName = "u64";
+        prog_->decls.push_back(std::move(gd));
+    }
+
     // struct / component 布局先做（其他类型依赖）
     for (auto& d : prog_->decls) {
         if (d->kind == DeclKind::Var) {
@@ -2127,6 +2140,15 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
         e->callee = target;
         return checkCall(e, inst);
     }
+    // 动态名字：invoke(nameExpr, a...) → invoke_dyn<N>(nameExpr, a...)（<reflect.h> 提供实现）
+    if (name == "invoke" && !e->args.empty() && e->args[0] && e->args[0]->kind != ExprKind::StrLit &&
+        e->args.size() <= 4) {
+        const std::string dynName = "invoke_dyn" + std::to_string(e->args.size() - 1);
+        if (findFunc(dynName)) {
+            e->callee = dynName;
+            return checkCall(e, inst);
+        }
+    }
     // 任意表达式作为被调对象（函数指针数组元素等）：签名取该数组变量的 fn-ptr 签名
     if (e->lhs) {
         checkExpr(e->lhs.get(), inst);
@@ -2616,6 +2638,16 @@ bool Sema::run() {
         "__f64_from_u64", "__f64_from_i64", "__u64_from_f64", "__i64_from_f64",
     };
     for (const char* hn : helperNames) getInstance(hn, {});
+
+    // 反射模式：所有非泛型函数都要有实例（否则未被直接调用的函数不会进 .bc，按名调用找不到）
+    if (findFunc("func_by_name") || findFunc("invoke_dyn1")) {
+        usesReflection = true;
+        for (auto& d : prog_->decls) {
+            if (d->kind != DeclKind::Function) continue;
+            if (!d->body || !d->genericParams.empty()) continue;
+            getInstance(d->name, {});
+        }
+    }
 
     FuncSym* mainSym = findFunc("main");
     if (!mainSym) {

@@ -225,6 +225,9 @@ private:
     int bitWidthOfMember(Expr* e);
     int fieldArraySize(Expr* e);   // 数组字段的元素个数（0=非数组）
     std::map<std::string, int> staticOff_;                 // 实例::变量 → 静态块内偏移
+    int fntabOff_ = -1;                                    // 函数名表在静态块内偏移（-1=无）
+    void layoutFnTable();                                  // 反射：函数名表空间（measure 前）
+    void fillFnTable();                                    // 反射：填入入口偏移（assignOffsets 后）
     std::map<int, std::vector<uint8_t>> staticData_;       // 偏移 → 初始字节
     int staticTotal_ = 0;
     void planStatics();

@@ -1292,8 +1292,14 @@ ExprPtr Parser::parseUnary() {
             const Token& n1 = peek(1);
             // Ident 转型仅当该名字是已声明的类型（struct/protocol/component/泛型名除外），
             // 避免把 (var).x 误判为转型
+            auto isBuiltinTypeName = [](const std::string& nm) {
+                static const std::set<std::string> kBuiltin{
+                    "ptr", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64",
+                    "f64", "bool", "char", "int", "unsigned", "long", "short", "double", "float"};
+                return kBuiltin.count(nm) > 0;
+            };
             bool identIsType = n1.kind == Tok::Ident &&
-                               (typeNames_.count(n1.text) > 0);
+                               (typeNames_.count(n1.text) > 0 || isBuiltinTypeName(n1.text));
             if ((isTypeToken(n1)) || (n1.kind == Tok::KwVoid) || (n1.kind == Tok::KwEnt) ||
                 (identIsType && (at(Tok::Star, 2) || at(Tok::RParen, 2)))) {
                 // 前瞻：Type ')' 后跟表达式

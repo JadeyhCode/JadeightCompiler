@@ -184,6 +184,7 @@ void CodeGen::measureAll() {
 
 // 按调用图剪掉不可达函数（helper 占 .bc 的大头：hello 3.6 KB 里 ~2.5 KB 是没用到的）
 void CodeGen::pruneUnreachable() {
+    if (sema_->usesReflection) return;   // 反射：函数可能被按名调用，不能剪
     if (anyIndirect_ || callEdges_.size() != sema_->instances.size()) return;
     const size_t n = sema_->instances.size();
     std::vector<bool> keep(n, false);
@@ -211,6 +212,7 @@ void CodeGen::pruneUnreachable() {
     for (size_t i = 0; i < sema_->instances.size(); ++i)
         if (sema_->instances[i]->isMain) { mainIndex_ = static_cast<int>(i); break; }
     planStatics();
+    layoutFnTable();   // 静态区重排后函数名表空间也要重算（否则 measure/emit 尺寸不一致）
     measureAll();   // 重新计数（大小/标签按新集合）
 }
 
@@ -295,6 +297,56 @@ void CodeGen::planStatics() {
         for (auto& kv : staticOff_) std::fprintf(stderr, " %s=%d", kv.first.c_str(), kv.second);
         std::fprintf(stderr, "\n");
     }
+}
+
+// 反射：函数名表。两步：先把表所需空间算进静态块（measure 之前必须确定），
+// 再在 assignOffsets 之后把入口偏移填进去（入口偏移此时才已知）。
+static std::vector<std::pair<std::string, uint32_t>> fnTableNames(Sema* sema) {
+    std::vector<std::pair<std::string, uint32_t>> fns;
+    for (auto* fi : sema->instances) {
+        if (!fi || !fi->compileBody) continue;
+        std::string nm = fi->fn ? fi->fn->name : fi->key;
+        if (nm.empty()) nm = fi->key;
+        fns.push_back({nm, 0});
+    }
+    return fns;
+}
+
+void CodeGen::layoutFnTable() {
+    fntabOff_ = -1;
+    auto fns = fnTableNames(sema_);
+    if (fns.empty()) return;
+    size_t nameBytes = 0;
+    for (auto& kv : fns) nameBytes += kv.first.size() + 1;
+    const size_t size = 4 + fns.size() * 8 + nameBytes;
+    fntabOff_ = staticTotal_;
+    staticData_[staticTotal_] = std::vector<uint8_t>(size, 0);
+    staticTotal_ += static_cast<int>(size);
+}
+
+void CodeGen::fillFnTable() {
+    if (fntabOff_ < 0) return;
+    auto fns = fnTableNames(sema_);
+    if (fns.empty()) return;
+    size_t nameBytes = 0;
+    for (auto& kv : fns) nameBytes += kv.first.size() + 1;
+    const size_t headerBytes = 4 + fns.size() * 8;
+    std::vector<uint8_t> bytes(headerBytes + nameBytes, 0);
+    auto put32 = [&](size_t off, uint32_t v) {
+        bytes[off] = static_cast<uint8_t>(v & 0xFF);
+        bytes[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+        bytes[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+        bytes[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+    };
+    put32(0, static_cast<uint32_t>(fns.size()));
+    size_t nameCursor = headerBytes;
+    for (size_t i = 0; i < fns.size(); ++i) {
+        put32(4 + i * 8, static_cast<uint32_t>(nameCursor));
+        put32(4 + i * 8 + 4, static_cast<uint32_t>(i < codeOff_.size() ? codeOff_[i] : 0));
+        std::memcpy(bytes.data() + nameCursor, fns[i].first.c_str(), fns[i].first.size() + 1);
+        nameCursor += fns[i].first.size() + 1;
+    }
+    staticData_[fntabOff_] = std::move(bytes);
 }
 
 void CodeGen::layoutData() {
@@ -487,6 +539,7 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
     }
 
     planStatics();          // 静态区规划必须独立于 DCE（含 FUNC_ADDR 的程序会跳过剪枝）
+    layoutFnTable();        // 函数名表空间必须在 measure 前确定
     measureAll();
     pruneUnreachable();
     if (getenv("J8_DEBUG_LABELS")) {
@@ -498,6 +551,7 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
     }
     layoutData();
     assignOffsets();
+    fillFnTable();
     computeStackSizes();
 
     // emit 阶段（标签计数器重置，保证与 measure 趟的名字一致）
@@ -627,7 +681,31 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
                 }
             }
         }
-        em_.comment("初始化 ECS world");
+        // 反射全局：模块字节码基址 + 函数名表地址（静态块分配之后填）
+    if (inst->isMain && inst->retType && !std::getenv("J8_NO_REFLGLOB")) {
+        auto writeGlobal = [&](const std::string& gname, bool useReg12, int addOff) {
+            auto so = staticOff_.find("G::" + gname);
+            if (so == staticOff_.end()) return;
+            // 目标槽地址
+            pushStaticsBase(inst);
+            pushConst(8, static_cast<uint64_t>(so->second));
+            insT(OP_ADD, TD_PTR);
+            popReg(0, 8);
+            storeSlot(0, 8, tempOffset(inst, 3));
+            if (useReg12) {
+                pushReg(12, 8);
+            } else {
+                pushStaticsBase(inst);
+                pushConst(8, static_cast<uint64_t>(addOff));
+                insT(OP_ADD, TD_PTR);
+            }
+            popReg(0, 8);
+            storePtr(0, 8, tempOffset(inst, 3));
+        };
+        writeGlobal("__j8_bcbase", true, 0);
+        if (fntabOff_ >= 0) writeGlobal("__j8_fntab", false, fntabOff_);
+    }
+    em_.comment("初始化 ECS world");
         ins(OP_NEW_ARRAY, std::to_string(sema_->worldBytes) + " 0", "world heap");
         insT(OP_LOAD, kRegLoad(VmNum::U64), "R13, 0, 0", "worldPtr -> R13");
         // VM 的 NEW_ARRAY 不保证清零：把整个 world 堆零初始化

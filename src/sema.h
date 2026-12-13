@@ -168,6 +168,7 @@ private:
     int lambdaN_ = 0;                     // 合成闭包函数计数
 public:
     std::set<std::string> fnPtrTypeNames;  // 函数指针 typedef 别名（由 driver 从 Parser 复制）
+    bool usesReflection = false;           // 含 <reflect.h>：所有函数都要可被按名调用（不剪枝）
 
 
     // 转换辅助

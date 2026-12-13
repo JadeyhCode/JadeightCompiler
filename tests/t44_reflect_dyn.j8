@@ -1,0 +1,19 @@
+// t44: 动态按名调用（<reflect.h>）—— 运行期字符串查函数表后经函数指针调用
+#include <reflect.h>
+
+static u64 twice(u64 x) { return x * 2; }
+static u64 add3(u64 a, u64 b, u64 c) { return a + b + c; }
+static u64 sub2(u64 a, u64 b) { return a - b; }
+
+void main() {
+    ptr nm = "twice";
+    print(invoke(nm, 21));
+
+    char buf[8];
+    buf[0] = 'a'; buf[1] = 'd'; buf[2] = 'd'; buf[3] = '3'; buf[4] = 0;
+    print(invoke(buf, 1, 2, 3));
+
+    print(invoke("sub2", 10, 4));       // 字面量仍走编译期解析
+    print(func_by_name("nope"));        // 找不到 → 0
+    print(func_by_name("sub2") != 0);   // 能找到
+}
