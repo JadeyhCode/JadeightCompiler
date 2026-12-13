@@ -22,7 +22,7 @@ bool Parser::expect(Tok k, const char* what) {
 
 bool Parser::isTypeToken(const Token& t) const {
     switch (t.kind) {
-        case Tok::KwVoid: case Tok::KwEnt:
+        case Tok::KwVoid: case Tok::KwEnt: case Tok::KwStruct:
             return true;
         case Tok::Ident: {
             const std::string& s = t.text;
@@ -44,6 +44,11 @@ bool Parser::parseTypeName(std::string& out, Type*& resolved) {
     std::string base;
     if (t.kind == Tok::KwVoid) { base = "void"; next(); }
     else if (t.kind == Tok::KwEnt) { base = "ent"; next(); }
+    else if (t.kind == Tok::KwStruct) {   // C 风格：struct Name 作为类型
+        next();
+        if (!at(Tok::Ident)) return false;
+        base = next().text;
+    }
     else if (t.kind == Tok::Ident) {
         base = t.text; next();
         // C 多词类型：unsigned int / unsigned long long / short int ...
