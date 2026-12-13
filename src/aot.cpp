@@ -76,6 +76,7 @@ public:
         if (img_.funcs.empty()) { err = "模块没有函数"; return false; }
         if (img_.entryFunc >= img_.funcs.size()) { err = "entryFunc 越界"; return false; }
         planRegAbi();
+        planLiveIn();
         emitHeader();
         for (size_t i = 0; i < img_.funcs.size(); ++i) {
             if (!emitFunction(static_cast<uint16_t>(i))) { err = err_; return false; }
@@ -87,6 +88,50 @@ public:
     }
 
     static bool regAbiEnabled() { return !std::getenv("J8C_AOT_NO_REGABI"); }   // 标量函数寄存器 ABI（默认开）
+
+    // 从 at 起向前扫（到基本块结束/标签），返回「在下次写之前会被读」的寄存器集合
+    std::set<int> liveRegsAfter(uint32_t at) {
+        std::set<int> need, written;
+        for (uint32_t cur = at; cur < img_.code.size();) {
+            if (targets_.count(cur)) break;   // 进入新块：保守停止
+            const uint8_t* q = img_.code.data() + cur;
+            const uint32_t len = instrLen(q);
+            auto rd = [&](int r) { if (r >= 0 && r < 16 && !written.count(r)) need.insert(r); };
+            auto wr = [&](int r) { if (r >= 0 && r < 16) written.insert(r); };
+            switch (q[0]) {
+                case OP_MOV: rd(q[2] & 0x0F); wr(q[1] & 0x0F); break;
+                case OP_MOVI: case OP_LOAD: case OP_POP_REG: wr(q[2] & 0x0F); break;
+                case OP_STORE: case OP_PUSH_REG: rd(q[2] & 0x0F); break;
+                case OP_JMP: case OP_BRANCH: case OP_RET: case OP_HALT: return need;
+                default: break;
+            }
+            cur += len;
+        }
+        return need;
+    }
+
+    // 每个函数「读之前未被写过」的寄存器集合（被调函数真正需要的线程级寄存器）
+    void planLiveIn() {
+        liveIn_.clear();
+        for (size_t fi = 0; fi < img_.funcs.size(); ++fi) {
+            const ModuleFunc& f = img_.funcs[fi];
+            std::set<int> written, in;
+            for (uint32_t at = f.offset; at < f.offset + f.size;) {
+                const uint8_t* q = img_.code.data() + at;
+                const uint32_t len = instrLen(q);
+                auto rd = [&](int r) { if (r >= 0 && r < 16 && !written.count(r)) in.insert(r); };
+                auto wr = [&](int r) { if (r >= 0 && r < 16) written.insert(r); };
+                switch (q[0]) {
+                    case OP_MOV: rd(q[2] & 0x0F); wr(q[1] & 0x0F); break;
+                    case OP_MOVI: case OP_LOAD: case OP_POP_REG: wr(q[2] & 0x0F); break;
+                    case OP_STORE: case OP_PUSH_REG: rd(q[2] & 0x0F); break;
+                    default: break;
+                }
+                at += len;
+            }
+            liveIn_[static_cast<int>(fi)] = std::move(in);
+        }
+    }
 
     // 标量签名：ret/arg ≤ 8 字节、参数/返回区不被取地址 → 可以走寄存器 ABI
     void planRegAbi() {
@@ -140,6 +185,7 @@ private:
     std::set<int> usedRegs_;                 // 本函数实际用到的 VM 寄存器（裁剪 CALL/RET 同步）
     std::set<int> regDecls_;                 // 本函数体引用到的寄存器（要发 alloca）
     std::set<int> regAbi_;                   // 标量签名函数：寄存器传参 ABI（i64 @j8rN(i64)）
+    std::map<int, std::set<int>> liveIn_;    // 函数 → 进入时可能需要读的 VM 寄存器
     bool curRa_ = false;                     // 当前函数是否走寄存器 ABI
     std::map<int, std::map<long, int>> paramW_;   // 函数 → (参数偏移 → 宽度)
     std::set<long> bannedSlots_;
@@ -633,15 +679,19 @@ private:
                         }
                         if (!acc.empty()) a0v = acc;
                     }
-                    // 被调函数要从 @j8_regs 读线程级寄存器（R12/R13 等）→ 调用前同步、调用后重装
+                    // 被调函数要从 @j8_regs 读线程级寄存器（R12/R13 等）→ 调用前只同步它真正会读的那几个
+                    const std::set<int>& calleeIn = liveIn_[static_cast<int>(idx)];
                     if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
+                        if (!calleeIn.count(r)) continue;
                         const std::string v = tmp();
                         fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
                         fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
                     }
                     const std::string rr = tmp();
                     fn_ << "  " << rr << " = call i64 @j8r" << idx << "(" << (callee.argSize > 0 ? ("i64 " + a0v) : "") << ")\n";
+                    const std::set<int> after = liveRegsAfter(at + len);
                     if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
+                        if (!after.count(r)) continue;
                         const std::string v = tmp();
                         fn_ << "  " << v << " = load i64, ptr %gr" << r << ", align 1\n";
                         fn_ << "  store i64 " << v << ", ptr %reg" << r << ", align 1\n";
