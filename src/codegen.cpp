@@ -61,7 +61,7 @@ static uint8_t tdOf(VmNum n) {
     }
 }
 static const auto kAdd = tdOf, kSub = tdOf, kShl = tdOf, kShr = tdOf, kShri = tdOf;
-static const auto kAnd = tdOf, kOr = tdOf, kNot = tdOf;
+static const auto kAnd = tdOf, kOr = tdOf, kXor = tdOf, kNot = tdOf;
 static const auto kRegMovi = tdOf, kRegPush = tdOf, kRegPop = tdOf, kRegLoad = tdOf, kRegStore = tdOf;
 static const auto opMul = tdOf, opDiv = tdOf, opSqrt = tdOf, opLog = tdOf;
 static const auto opCmpLT = tdOf, opCmpEQ = tdOf, opCmpGT = tdOf;
@@ -586,11 +586,11 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
         case StmtKind::ExprStmt: {
             if (!s->expr) break;
             emitExpr(s->expr.get(), inst);
-            // 丢弃结果值
+            // 丢弃结果值：如果上一条就是「压入该值」，直接把那两条都省掉
             Type* t = s->expr->type;
             if (t) {
                 int w = t->isStruct() ? 8 : (t->kind == TypeKind::Exist ? 16 : typeWidth(t));
-                if (w > 0) {
+                if (w > 0 && !em_.dropLastPush(w)) {
                     ins(OP_STACK_MOVE, std::to_string(w), "drop expr value");
                     em_.popD(w);
                 }

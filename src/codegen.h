@@ -38,13 +38,30 @@ private:
         int pc = 0;
         int depth = 0;
         int maxDepth = 0;
+        // 最后一条指令（供「压值后立刻丢弃」的对消）
+        uint8_t lastOp_ = 0;
+        int lastWidth_ = 0;
+        int lastLen_ = 0;
+        size_t lastStart_ = 0;
 
         void reset(bool c, std::string* o, std::map<std::string, int>* lb) {
             counting = c; out = o; labels = lb; pc = 0; depth = 0; maxDepth = 0;
         }
         void ins(uint8_t op, const std::string& args = "", const std::string& comment = "") {
-            pc += static_cast<int>(jadeight::opLenFixed(op));
+            lastOp_ = op; lastWidth_ = 0; lastLen_ = static_cast<int>(jadeight::opLenFixed(op));
+            lastStart_ = out ? out->size() : 0;
+            pc += lastLen_;
             if (!counting) writeIns(op, {}, args, comment);
+        }
+        // 若最后一条是「压入 w 字节的值」，直接撤销（语句表达式的值没人要）
+        bool dropLastPush(int w) {
+            if (lastOp_ != jadeight::OP_PUSH_REG && lastOp_ != jadeight::OP_PUSH_IMM) return false;
+            if (lastWidth_ != w) return false;
+            if (!counting && out) out->resize(lastStart_);
+            pc -= lastLen_;
+            depth -= w;
+            lastOp_ = 0;
+            return true;
         }
         // 拼一行：直接 append，避免每行堆 std::string 临时量
         void writeIns(uint8_t op, std::string_view tdPart,
@@ -61,6 +78,8 @@ private:
             int len = static_cast<int>(jadeight::opLenFixed(op));
             if (op == jadeight::OP_MOVI || op == jadeight::OP_PUSH_IMM)
                 len += jadeight::tdBytes(td);
+            lastOp_ = op; lastWidth_ = jadeight::tdBytes(td); lastLen_ = len;
+            lastStart_ = out ? out->size() : 0;
             pc += len;
             if (!counting) writeIns(op, jadeight::tdName(td), args, comment);
         }

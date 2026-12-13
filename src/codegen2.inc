@@ -503,48 +503,12 @@ void CodeGen::emitBinaryOp(BinaryOp op, Type* t, FuncInstance* inst) {
         case BinaryOp::Sub: insT(OP_SUB, kSub(n)); break;
         case BinaryOp::Mul: insT(OP_MUL, opMul(n)); break;
         case BinaryOp::Div: insT(OP_DIV, opDiv(n)); break;
-        case BinaryOp::Mod: {
-            // a % b = a - (a/b)*b
-            int w = vmW(n);
-            popReg(0, w);
-            storeSlot(0, w, tempOffset(inst, 0));   // b
-            popReg(1, w);
-            storeSlot(1, w, tempOffset(inst, 1));   // a
-            loadSlot(0, w, tempOffset(inst, 1)); pushReg(0, w);
-            loadSlot(0, w, tempOffset(inst, 0)); pushReg(0, w);
-            insT(OP_DIV, opDiv(n));
-            loadSlot(0, w, tempOffset(inst, 0)); pushReg(0, w);
-            insT(OP_MUL, opMul(n));
-            popReg(0, w);
-            storeSlot(0, w, tempOffset(inst, 2));   // q*b -> temp2
-            loadSlot(0, w, tempOffset(inst, 1)); pushReg(0, w);  // a
-            loadSlot(0, w, tempOffset(inst, 2)); pushReg(0, w);  // q*b
-            insT(OP_SUB, kSub(n));
-            em_.popD(w);
-            break;
-        }
+        case BinaryOp::Mod: insT(OP_REM, opDiv(n)); break;   // 原生 REM（之前展开成 a-(a/b)*b）
         case BinaryOp::Shl: insT(OP_SHL, kShl(n)); break;
         case BinaryOp::Shr: insT(OP_SHR, t->isSigned() ? kShri(n) : kShr(n)); break;
         case BinaryOp::And: insT(OP_AND, kAnd(n)); break;
         case BinaryOp::Or: insT(OP_OR, kOr(n)); break;
-        case BinaryOp::Xor: {
-            int w = vmW(n);
-            popReg(0, w);
-            storeSlot(0, w, tempOffset(inst, 0));   // b
-            popReg(1, w);
-            storeSlot(1, w, tempOffset(inst, 1));   // a
-            loadSlot(0, w, tempOffset(inst, 1)); pushReg(0, w);
-            loadSlot(0, w, tempOffset(inst, 0)); pushReg(0, w);
-            insT(OP_NOT, kNot(n));
-            insT(OP_AND, kAnd(n));
-            loadSlot(0, w, tempOffset(inst, 1)); pushReg(0, w);
-            insT(OP_NOT, kNot(n));
-            loadSlot(0, w, tempOffset(inst, 0)); pushReg(0, w);
-            insT(OP_AND, kAnd(n));
-            insT(OP_OR, kOr(n));
-            em_.popD(w);
-            break;
-        }
+        case BinaryOp::Xor: insT(OP_XOR, kXor(n)); break;   // 原生 XOR（之前展开成 (a&~b)|(~a&b)）
         default: break;
     }
     em_.popD(vmW(n) * 2);
