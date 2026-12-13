@@ -971,18 +971,21 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     const int frameAbove = rc->indRetBytes + rc->indArgBytes;
     if (frameAbove) { ins(OP_STACK_MOVE, std::to_string(frameAbove), "frame base"); em_.popD(frameAbove); }
     ins(OP_CALL_IND, std::to_string(3) + ", " + std::to_string(rc->indRetBytes) + ", 0", "call *");
+    // 与直接调用同序：调用作用域内读返回区 → SCOPE_POP → 再压栈
+    int retW = 0;
     if (rc->indRetBytes > 0) {
         Type* rt = rc->indRetType;
         if (rt && !rt->isStruct() && rt->kind != TypeKind::Exist) {
-            int w = typeWidth(rt);
-            if (w <= 0) w = 8;
-            loadSlot(0, w, 0);
-            pushReg(0, w);
+            retW = typeWidth(rt);
+            if (retW <= 0) retW = 8;
+            loadSlot(0, retW, 0);
         } else {
+            retW = 8;
             loadSlot(0, 8, 0);
-            pushReg(0, 8);
         }
     }
+    ins(OP_SCOPE_POP);
+    if (retW > 0) pushReg(0, retW);
 }
 
 void CodeGen::emitVariadicCall(FuncInstance* callee, std::vector<ExprPtr>& args, FuncInstance* inst) {

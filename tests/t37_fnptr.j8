@@ -1,0 +1,16 @@
+// t37: 函数指针 typedef + 连续间接调用 + 重赋值
+typedef int (*BinOp)(int, int);
+
+static int add(int a, int b) { return a + b; }
+static int mul(int a, int b) { return a * b; }
+
+void main() {
+    BinOp f = add;
+    int a = f(1, 2);
+    int b = f(3, 4);
+    print(a);
+    print(b);
+    f = mul;
+    print(f(7, 3));
+    print(f(2, 5));
+}
