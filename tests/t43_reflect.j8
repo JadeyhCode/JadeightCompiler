@@ -1,0 +1,32 @@
+// t43: 反射 —— 编译期字段反射（field_offset / field_count / field_name）+ 字面量按名调用 invoke
+typedef struct { int x; int y; int z; } Point;
+typedef struct { u8 a; u32 b; u64 c; } Mixed;
+struct Outer { Point p; int tag; };
+
+static int add3(int a, int b, int c) { return a + b + c; }
+static u32 twice(u32 x) { return x * 2; }
+
+void main() {
+    print(sizeof(Point));
+    print(field_count(Point));
+    print(field_offset(Point, x));
+    print(field_offset(Point, y));
+    print(field_offset(Point, z));
+    print(field_count(Mixed));
+    print(sizeof(Mixed));
+    print(field_offset(Outer, p));
+    print(field_offset(Outer, tag));
+    printf("%s\n", field_name(Point, 1));
+    printf("%s\n", field_name(Outer, 1));
+
+    // 反射 + 指针运算：按字段偏移读写
+    Point pt;
+    ptr base = &pt;
+    u32 offY = field_offset(Point, y);
+    *(int*)(base + offY) = 99;
+    print(pt.y);
+
+    // 按名调用（字面量名字，编译期解析）
+    print(invoke("add3", 1, 2, 3));
+    print(invoke("twice", 21));
+}

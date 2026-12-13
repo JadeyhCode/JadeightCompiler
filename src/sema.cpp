@@ -1618,6 +1618,62 @@ bool Sema::checkAssignable(Type* dst, Type* src, const SourceLoc& loc) {
 Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
     if (!e) return Type::err();
     switch (e->kind) {
+        case ExprKind::FieldOffset: {
+            auto si = structs.find(e->name);
+            if (si == structs.end() || !si->second) {
+                Diag::error(e->loc, "unknown struct type '" + e->name + "'");
+                e->type = Type::err();
+                break;
+            }
+            Decl* sd = si->second;
+            int off = -1;
+            for (auto& f : sd->fields) if (f.name == e->strVal) { off = f.offset; break; }
+            if (off < 0) {
+                Diag::error(e->loc, "struct '" + e->name + "' has no field '" + e->strVal + "'");
+                e->type = Type::err();
+                break;
+            }
+            e->kind = ExprKind::IntLit;
+            e->intVal = static_cast<uint64_t>(off);
+            e->type = Type::make(TypeKind::U32);
+            break;
+        }
+        case ExprKind::FieldCount: {
+            auto si = structs.find(e->name);
+            if (si == structs.end() || !si->second) {
+                Diag::error(e->loc, "unknown struct type '" + e->name + "'");
+                e->type = Type::err();
+                break;
+            }
+            e->kind = ExprKind::IntLit;
+            e->intVal = static_cast<uint64_t>(si->second->fields.size());
+            e->type = Type::make(TypeKind::U32);
+            break;
+        }
+        case ExprKind::FieldName: {
+            auto si = structs.find(e->name);
+            if (si == structs.end() || !si->second) {
+                Diag::error(e->loc, "unknown struct type '" + e->name + "'");
+                e->type = Type::err();
+                break;
+            }
+            checkExpr(e->lhs.get(), inst);
+            if (!e->lhs->constVal || !e->lhs->constVal->valid) {
+                Diag::error(e->loc, "field_name 的下标必须是编译期常量");
+                e->type = Type::err();
+                break;
+            }
+            const size_t idx = static_cast<size_t>(e->lhs->constVal->i);
+            if (idx >= si->second->fields.size()) {
+                Diag::error(e->loc, "field index out of range for struct '" + e->name + "'");
+                e->type = Type::err();
+                break;
+            }
+            e->kind = ExprKind::StrLit;
+            e->strVal = si->second->fields[idx].name;
+            e->type = Type::makePtr(Type::make(TypeKind::U8));
+            break;
+        }
         case ExprKind::FuncAddr:
             // 已由 VarRef/闭包解析为函数地址：保留已推断的类型
             if (e->type && e->type->kind == TypeKind::Err) e->type = Type::makePtr(Type::make(TypeKind::Void));
@@ -2060,6 +2116,17 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
 // ==================== 调用解析 ====================
 Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
     const std::string& name = e->callee;
+    // 反射式按名调用（字面量名字 → 编译期解析成直接调用；动态名字后续接运行期函数表）
+    if (name == "invoke" && !e->args.empty() && e->args[0] && e->args[0]->kind == ExprKind::StrLit) {
+        const std::string target = e->args[0]->strVal;
+        if (!findFunc(target)) {
+            Diag::error(e->loc, "invoke: unknown function '" + target + "'");
+            return Type::err();
+        }
+        e->args.erase(e->args.begin());
+        e->callee = target;
+        return checkCall(e, inst);
+    }
     // 任意表达式作为被调对象（函数指针数组元素等）：签名取该数组变量的 fn-ptr 签名
     if (e->lhs) {
         checkExpr(e->lhs.get(), inst);

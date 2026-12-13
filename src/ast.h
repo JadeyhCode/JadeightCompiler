@@ -35,6 +35,9 @@ enum class ExprKind {
     Sizeof,        // sizeof(T) / sizeof(expr)
     New,           // new T[n]
     Lambda,        // |a, b| expr  /  |a, b| { ... }（闭包，无捕获版先落地）
+    FieldOffset,   // field_offset(T, member) —— 编译期常量
+    FieldCount,    // field_count(T)
+    FieldName,     // field_name(T, idx) —— idx 为字面量时求值为字符串常量
     Assign,        // =
     CompoundAssign,// += 等
     IncDec,        // ++/--

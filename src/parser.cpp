@@ -1541,6 +1541,34 @@ ExprPtr Parser::parsePrimary() {
             return std::make_unique<Expr>(ExprKind::NullLit, t.loc);
         }
         case Tok::Ident: {
+            // 编译期反射内建：field_offset(T, member) / field_count(T) / field_name(T, idx)
+            if ((t.text == "field_offset" || t.text == "field_count" || t.text == "field_name") &&
+                at(Tok::LParen, 1)) {
+                const std::string fn = t.text;
+                const SourceLoc loc = t.loc;
+                next();   // 名字
+                next();   // (
+                ExprKind kind = fn == "field_offset" ? ExprKind::FieldOffset
+                              : fn == "field_count"  ? ExprKind::FieldCount
+                                                     : ExprKind::FieldName;
+                auto e = std::make_unique<Expr>(kind, loc);
+                std::string tn; Type* tt = nullptr;
+                if (!parseTypeName(tn, tt)) { ok_ = false; return e; }
+                e->name = tn;
+                if (kind == ExprKind::FieldCount) {
+                    expect(Tok::RParen, "')'");
+                    return e;
+                }
+                if (!expect(Tok::Comma, "','")) { ok_ = false; return e; }
+                if (kind == ExprKind::FieldOffset) {
+                    if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected field name"); ok_ = false; return e; }
+                    e->strVal = next().text;
+                } else {
+                    e->lhs = parseExpr();
+                }
+                expect(Tok::RParen, "')'");
+                return e;
+            }
             auto ec = enumConsts_.find(t.text);
             if (ec != enumConsts_.end()) {
                 next();
