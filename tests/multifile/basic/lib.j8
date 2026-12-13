@@ -1,0 +1,4 @@
+// 库文件：被另一个文件使用
+static int triple(int x) { return x * 3; }
+static int addv(int a, int b) { return a + b; }
+typedef struct { int x; int y; } Vec2;

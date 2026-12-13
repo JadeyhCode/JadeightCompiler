@@ -693,6 +693,7 @@ int main(int argc, char* argv[]) {
     PhaseTimer timer;
     timer.on = getenv("J8C_PROFILE") != nullptr;
     std::string input, output, externsPath;
+    std::vector<std::string> inputs;
     bool verbose = false, dumpAst = false, aot = false;
     std::vector<std::string> aotTargetsCmd;
     std::vector<jadeight::BundleLib> bundleLibs;
@@ -764,20 +765,52 @@ int main(int argc, char* argv[]) {
             gOpts.portableLibs = true;
         }
         else if (a == "-h" || a == "--help") { usage(argv[0]); return 0; }
-        else input = a;
+        else inputs.push_back(a);
     }
-    if (input.empty()) { usage(argv[0]); return 1; }
+    if (inputs.empty()) { usage(argv[0]); return 1; }
+    input = inputs.front();   // 主文件：决定输出名与模块指令
 
-    // 读源码
+    // 读源码（多文件：逐个词法+预处理，token 流合并后统一语法分析，等价于一个编译单元）
     timer.tick("args");
-    std::ifstream in(input, std::ios::binary);
-    if (!in) {
-        std::cerr << "j8c: 无法打开 " << input << "\n";
-        return 1;
+    std::string src;   // 主文件源码（模块指令用）
+    std::vector<Token> toks;
+    for (size_t fi2 = 0; fi2 < inputs.size(); ++fi2) {
+        std::ifstream in(inputs[fi2], std::ios::binary);
+        if (!in) {
+            std::cerr << "j8c: 无法打开 " << inputs[fi2] << "\n";
+            return 1;
+        }
+        std::stringstream ss;
+        ss << in.rdbuf();
+        std::string one = ss.str();
+        if (fi2 == 0) src = one;
+        Diag::sourceFiles.push_back(inputs[fi2]);
+        Lexer lexer(one, static_cast<int>(fi2));
+        auto toksOne = lexer.tokenize();
+        if (!lexer.ok() || Diag::errorCount) {
+            std::cerr << "j8c: 词法分析失败（" << inputs[fi2] << "）\n";
+            return 1;
+        }
+        std::string baseDir;
+        {
+            const size_t sl = inputs[fi2].find_last_of('/');
+            if (sl != std::string::npos) baseDir = inputs[fi2].substr(0, sl);
+        }
+        if (!preprocessMacros(toksOne, baseDir)) {
+            std::cerr << "j8c: 预处理失败（" << inputs[fi2] << "）\n";
+            return 1;
+        }
+        for (auto& tk : toksOne) {
+            if (tk.kind == Tok::End) continue;   // 各文件末尾的 End 丢弃，只留最后一个
+            toks.push_back(std::move(tk));
+        }
     }
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string src = ss.str();
+    {
+        Token endTok;
+        endTok.kind = Tok::End;
+        if (!toks.empty()) endTok.loc = toks.back().loc;
+        toks.push_back(std::move(endTok));
+    }
 
     // 模块级构建指令（#targets / #portable）
     std::vector<std::string> modTargets;
@@ -796,23 +829,8 @@ int main(int argc, char* argv[]) {
             if (!tripleOf(t)) { std::cerr << "j8c: 未知目标平台 " << t << "\n"; return 1; }
     }
 
-    // 词法
+    // 词法（已在上面按文件完成并合并）
     timer.tick("read");
-    Lexer lexer(src);
-    auto toks = lexer.tokenize();
-    if (!lexer.ok() || Diag::errorCount) {
-        std::cerr << "j8c: 词法分析失败\n";
-        return 1;
-    }
-    std::string baseDir;
-    {
-        const size_t sl = input.find_last_of('/');
-        if (sl != std::string::npos) baseDir = input.substr(0, sl);
-    }
-    if (!preprocessMacros(toks, baseDir)) {
-        std::cerr << "j8c: 预处理失败\n";
-        return 1;
-    }
 
     // 语法
     timer.tick("lex");

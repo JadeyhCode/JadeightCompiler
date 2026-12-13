@@ -1,0 +1,9 @@
+// 主文件：使用 lib.j8 里的函数与结构体
+void main() {
+    Vec2 v;
+    v.x = 5;
+    v.y = 6;
+    print(triple(v.x));
+    print(addv(v.x, v.y));
+    print(field_offset(Vec2, y));
+}

@@ -36,7 +36,7 @@ struct Token {
 
 class Lexer {
 public:
-    explicit Lexer(const std::string& src) : src_(src) {}
+    explicit Lexer(const std::string& src, int fileId = -1) : src_(src), fileId_(fileId) {}
     std::vector<Token> tokenize();   // 出错时返回部分 token 并置 ok_=false
 
     bool ok() const { return ok_; }
@@ -44,6 +44,7 @@ public:
 private:
     std::string src_;
     size_t pos_ = 0;
+    int fileId_ = -1;
     int line_ = 1;
     int col_ = 1;
     bool ok_ = true;

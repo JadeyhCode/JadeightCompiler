@@ -24,6 +24,30 @@ pass=0
 fail=0
 failed=()
 
+# 多文件编译用例：tests/multifile/<name>/ 下有 *.j8（按文件名排序拼接，最后一个通常是 main）
+for mdir in tests/multifile/*/; do
+    [ -d "$mdir" ] || continue
+    base="$(basename "$mdir")"
+    exp="tests/multifile/$base.expected"
+    [ -f "$exp" ] || continue
+    srcs=$(ls "$mdir"*.j8 2>/dev/null | sort | tr '\n' ' ')
+    [ -n "$srcs" ] || continue
+    for opt in 0 2; do
+        if ! timeout 30 "$J8C" $srcs -o "$TMP/mf_$base.bc" -O$opt 2>"$TMP/err"; then
+            echo "FAIL multifile/$base -O$opt：编译失败"
+            head -3 "$TMP/err"
+            fail=$((fail + 1)); failed+=("mf/$base -O$opt(编译)")
+            continue
+        fi
+        if timeout 30 "$J8RUN" "$TMP/mf_$base.bc" 2>/dev/null | tail -n +2 | diff -q - "$exp" >/dev/null; then
+            pass=$((pass + 1))
+        else
+            echo "FAIL multifile/$base -O$opt：输出不符"
+            fail=$((fail + 1)); failed+=("mf/$base -O$opt(输出)")
+        fi
+    done
+done
+
 for src in tests/*.j8; do
     [ -f "$src" ] || continue
     base="$(basename "$src" .j8)"

@@ -10,13 +10,25 @@ int Diag::errorCount = 0;
 int Diag::warningCount = 0;
 CompileOptions gOpts;
 
+std::vector<std::string> Diag::sourceFiles;
+
+static void diagPrefix(const char* kind, const SourceLoc& loc, const std::string& msg) {
+    if (loc.fileId >= 0 && loc.fileId < static_cast<int>(Diag::sourceFiles.size()) &&
+        !Diag::sourceFiles[static_cast<size_t>(loc.fileId)].empty()) {
+        std::fprintf(stderr, "%s:%s:%d:%d: %s\n", kind,
+                     Diag::sourceFiles[static_cast<size_t>(loc.fileId)].c_str(),
+                     loc.line, loc.col, msg.c_str());
+    } else {
+        std::fprintf(stderr, "%s:%d:%d: %s\n", kind, loc.line, loc.col, msg.c_str());
+    }
+}
 void Diag::error(const SourceLoc& loc, const std::string& msg) {
     ++errorCount;
-    std::fprintf(stderr, "error:%d:%d: %s\n", loc.line, loc.col, msg.c_str());
+    diagPrefix("error", loc, msg);
 }
 void Diag::warn(const SourceLoc& loc, const std::string& msg) {
     ++warningCount;
-    std::fprintf(stderr, "warning:%d:%d: %s\n", loc.line, loc.col, msg.c_str());
+    diagPrefix("warning", loc, msg);
 }
 void Diag::note(const std::string& msg) {
     std::fprintf(stderr, "note: %s\n", msg.c_str());
@@ -92,7 +104,7 @@ void Lexer::skipWsAndComments() {
 Token Lexer::make(Tok k) {
     Token t;
     t.kind = k;
-    t.loc = { line_, col_ };
+    t.loc = { line_, col_, fileId_ };
     return t;
 }
 
@@ -233,7 +245,7 @@ std::vector<Token> Lexer::tokenize() {
     std::vector<Token> toks;
     for (;;) {
         skipWsAndComments();
-        SourceLoc loc = { line_, col_ };
+        SourceLoc loc = { line_, col_, fileId_ };
         char c = peek();
         if (!c) { Token t = make(Tok::End); t.loc = loc; toks.push_back(t); break; }
         if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') { toks.push_back(lexIdentOrKeyword()); continue; }

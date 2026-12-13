@@ -15,11 +15,13 @@ namespace j8 {
 struct SourceLoc {
     int line = 0;
     int col = 0;
+    int fileId = -1;   // -1 = 内置头/系统注入；>=0 索引 Diag::sourceFiles
 };
 
 struct Diag {
     static int errorCount;
     static int warningCount;
+    static std::vector<std::string> sourceFiles;   // 编译单元的文件名（fileId → 路径）
     static void error(const SourceLoc& loc, const std::string& msg);
     static void warn(const SourceLoc& loc, const std::string& msg);
     static void note(const std::string& msg);
