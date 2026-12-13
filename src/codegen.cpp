@@ -468,6 +468,10 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
         if (s->forVar) collectS(s->forVar->init.get());
         for (auto& b : s->body) collectSt(b.get());
         if (s->single) collectSt(s->single.get());
+        // switch 的 case/default 体、try 的 catch 体等（此前漏掉：case 内 printf 合成的字符串未进数据段）
+        for (auto& c : s->cases) collectSt(c.body.get());
+        if (s->defaultBody) collectSt(s->defaultBody.get());
+        if (s->catchBody) collectSt(s->catchBody.get());
     };
     for (auto* inst : sema_->instances) {
         if (inst->compileBody) collectSt(inst->compileBody);

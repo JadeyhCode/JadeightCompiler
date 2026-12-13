@@ -1,0 +1,54 @@
+// t39: 标签联合 + 位域 + 函数指针表（C 的"硬"特性）
+// 标准 C：标签联合 + 位域 + 函数指针表（C 的"硬"特性）
+#include <stdio.h>
+
+typedef enum { V_INT, V_DBL, V_STR } VKind;
+
+typedef struct {
+    VKind kind;
+    union {
+        int i;
+        double d;
+        const char* s;
+    } u;
+} Value;
+
+typedef struct {
+    unsigned ready : 1;
+    unsigned mode  : 3;
+    unsigned count : 8;
+} Flags;
+
+typedef int (*BinOp)(int, int);
+
+static int add(int a, int b) { return a + b; }
+static int sub(int a, int b) { return a - b; }
+static int mul(int a, int b) { return a * b; }
+
+static void print_value(const Value* v) {
+    switch (v->kind) {
+        case V_INT: printf("int %d\n", v->u.i); break;
+        case V_DBL: printf("dbl %.2f\n", v->u.d); break;
+        case V_STR: printf("str %s\n", v->u.s); break;
+    }
+}
+
+int main(void) {
+    Value vals[3];
+    vals[0].kind = V_INT; vals[0].u.i = 42;
+    vals[1].kind = V_DBL; vals[1].u.d = 2.5;
+    vals[2].kind = V_STR; vals[2].u.s = "hello";
+    for (int i = 0; i < 3; i++) print_value(&vals[i]);
+
+    Flags f;
+    f.ready = 1;
+    f.mode = 5;
+    f.count = 200;
+    printf("%d %d %d\n", f.ready, f.mode, f.count);
+
+    BinOp ops[3];
+    ops[0] = add; ops[1] = sub; ops[2] = mul;
+    for (int i = 0; i < 3; i++) printf("%d ", ops[i](7, 3));
+    printf("\n");
+    return 0;
+}
