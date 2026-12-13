@@ -225,15 +225,20 @@ void CodeGen::planStatics() {
         const int w = gslot.width > 0 ? gslot.width : 8;
         std::vector<uint8_t> bytes(static_cast<size_t>(w), 0);
         for (Decl* gd : sema_->globalDecls) {
-            if (!gd || gd->name != gname || !gd->init) continue;
+            if (!gd || gd->name != gname || (!gd->init && gd->fieldInits.empty())) continue;
             if (!gd->fieldInits.empty()) {
                 const int n = gd->arraySize > 0 ? gd->arraySize : static_cast<int>(gd->fieldInits.size());
                 const int ew = n > 0 ? w / n : 1;
                 int k2 = 0;
                 for (auto& fi : gd->fieldInits) {
                     if (k2 >= n) break;
-                    if (fi->constVal && fi->constVal->valid) {
-                        const uint64_t v = fi->constVal->i;
+                    uint64_t litv = 0;
+                    bool have = false;
+                    if (fi->constVal && fi->constVal->valid) { litv = fi->constVal->i; have = true; }
+                    else if (fi->kind == ExprKind::IntLit) { litv = fi->intVal; have = true; }
+                    else if (fi->kind == ExprKind::CharLit) { litv = fi->intVal; have = true; }
+                    if (have) {
+                        const uint64_t v = litv;
                         for (int b = 0; b < ew && b < 8; ++b) {
                             const int at = k2 * ew + b;
                             if (at < w) bytes[static_cast<size_t>(at)] = static_cast<uint8_t>((v >> (b * 8)) & 0xFF);
@@ -599,17 +604,23 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
             storePtr(0, 8, tempOffset(inst, 1));
             // 初始值
             for (auto& [soff, bytes] : staticData_) {
-                pushStaticsBase(inst);                        // t->statics
-                pushConst(8, static_cast<uint64_t>(soff));
-                insT(OP_ADD, TD_PTR);
-                popReg(0, 8);
-                storeSlot(0, 8, tempOffset(inst, 1));
-                uint64_t v = 0;
-                for (size_t b = 0; b < bytes.size() && b < 8; ++b) v |= static_cast<uint64_t>(bytes[b]) << (b * 8);
-                const int w = static_cast<int>(bytes.size());
-                pushConst(w, v);
-                popReg(0, w);
-                storePtr(0, w, tempOffset(inst, 1));
+                // 按 8/4/2/1 字节分块写入（pushConst 仅支持这些宽度；数组可能 >8 字节）
+                int bpos = 0;
+                while (bpos < static_cast<int>(bytes.size())) {
+                    const int remain = static_cast<int>(bytes.size()) - bpos;
+                    const int cw = remain >= 8 ? 8 : (remain >= 4 ? 4 : (remain >= 2 ? 2 : 1));
+                    uint64_t v = 0;
+                    for (int b = 0; b < cw; ++b) v |= static_cast<uint64_t>(bytes[static_cast<size_t>(bpos + b)]) << (b * 8);
+                    pushStaticsBase(inst);                    // = 块指针（两级的第一级已含）
+                    pushConst(8, static_cast<uint64_t>(soff + bpos));
+                    insT(OP_ADD, TD_PTR);
+                    popReg(0, 8);
+                    storeSlot(0, 8, tempOffset(inst, 1));
+                    pushConst(cw, v);
+                    popReg(0, cw);
+                    storePtr(0, cw, tempOffset(inst, 1));
+                    bpos += cw;
+                }
             }
         }
         em_.comment("初始化 ECS world");

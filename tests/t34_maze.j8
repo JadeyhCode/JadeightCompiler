@@ -1,0 +1,49 @@
+// t34: BFS 迷宫（全局二维数组 + 嵌套初始化列表 + 队列）
+// 标准 C：BFS 迷宫最短路（二维数组 + 队列）
+#include <stdio.h>
+
+#define ROWS 5
+#define COLS 6
+
+static int grid[ROWS][COLS] = {
+    {0, 0, 1, 0, 0, 0},
+    {1, 0, 1, 0, 1, 0},
+    {0, 0, 0, 0, 1, 0},
+    {0, 1, 1, 1, 1, 0},
+    {0, 0, 0, 0, 0, 0},
+};
+
+static int dist[ROWS][COLS];
+static int qr[64];
+static int qc[64];
+static int qh = 0, qt = 0;
+
+static void push(int r, int c) { qr[qt] = r; qc[qt] = c; qt++; }
+static int pop_r(void) { int r = qr[qh]; qh++; return r; }
+static int pop_c(void) { return qc[qh - 1]; }
+
+int main(void) {
+    for (int i = 0; i < ROWS; i++)
+        for (int j = 0; j < COLS; j++) dist[i][j] = -1;
+    push(0, 0);
+    dist[0][0] = 0;
+    int dr[4]; int dc[4];
+    dr[0] = -1; dr[1] = 1; dr[2] = 0; dr[3] = 0;
+    dc[0] = 0; dc[1] = 0; dc[2] = -1; dc[3] = 1;
+    while (qh < qt) {
+        int r = pop_r();
+        int c = pop_c();
+        for (int d = 0; d < 4; d++) {
+            int nr = r + dr[d];
+            int nc = c + dc[d];
+            if (nr < 0 || nr >= ROWS || nc < 0 || nc >= COLS) continue;
+            if (grid[nr][nc] == 1) continue;
+            if (dist[nr][nc] != -1) continue;
+            dist[nr][nc] = dist[r][c] + 1;
+            push(nr, nc);
+        }
+    }
+    printf("%d\n", dist[ROWS - 1][COLS - 1]);
+    printf("%d\n", dist[2][3]);
+    return 0;
+}
