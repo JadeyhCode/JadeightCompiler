@@ -182,6 +182,7 @@ private:
     std::map<uint32_t, State> state_;         // 函数内偏移 → 入口状态
     std::set<uint32_t> targets_;              // 需要打标签的偏移
     long frameBytes_ = 0;
+    bool retFrameAddr_ = false;   // 本函数是否返回帧内地址（结构体返回）→ 帧必须堆分配
     std::map<long, std::string> slotPtr_;    // 帧偏移 → 独立 alloca（可被 LLVM 提升为寄存器）
     std::map<long, int> slotWidth_;          // 槽的访问宽度（字节；混用则为 0）
     std::set<int> usedRegs_;                 // 本函数实际用到的 VM 寄存器（裁剪 CALL/RET 同步）
@@ -309,8 +310,10 @@ private:
                 ir_ << "declare double @sqrt(double)\n";
         ir_ << "declare double @log(double)\n\n";
         // 码流（数据段/字符串字面量都在里面）
+            ir_ << "declare void @j8_keep(ptr)\n";
         ir_ << "@j8_regs = global [16 x i64] zeroinitializer\n";
         ir_ << "@j8_thread = global [4096 x i8] zeroinitializer\n";   // Thread 替身：静态区在偏移 192
+        ir_ << "@j8_escape = global i64 0\n";                         // 帧地址逃逸点（阻止 DSE 消除帧内存储）
         ir_ << "@j8_code = private constant [" << img_.code.size() << " x i8] c\""
             << hexEscape(img_.code) << "\"\n\n";
     }
@@ -350,6 +353,7 @@ private:
         state_.clear();
         targets_.clear();
         frameBytes_ = 0;
+        retFrameAddr_ = false;
         // 1) 指令边界
         uint32_t at = f.offset;
         const uint32_t end = f.offset + f.size;
@@ -482,6 +486,37 @@ private:
             }
             at += len;
         }
+        // 检测「返回帧内地址」：RET 之前 4 条指令内有 LEA，且紧接着 STORE 到偏移 0
+        {
+            const uint32_t fend = f.offset + f.size;
+            uint32_t q2 = f.offset;
+            uint32_t prevOff[4] = {0, 0, 0, 0};
+            int hist = 0;
+            while (q2 < fend) {
+                const uint8_t* ip = img_.code.data() + q2;
+                const uint8_t op = ip[0];
+                if (op == OP_RET && hist > 0) {
+                    // 最近的历史里找 LEA 与 STORE 到 0 的组合
+                    bool hasLea = false, hasSt0 = false;
+                    for (int k = 0; k < hist && k < 4; ++k) {
+                        const uint8_t* hp = img_.code.data() + prevOff[k];
+                        if (hp[0] == OP_LEA) hasLea = true;
+                        if (hp[0] == OP_STORE) {
+                            // STORE td, r, off(u32) —— 模式 0 + 偏移 0
+                            uint32_t so = 0;
+                            std::memcpy(&so, hp + 3, 4);
+                            if (so == 0) hasSt0 = true;
+                        }
+                    }
+                    if (hasLea && hasSt0) retFrameAddr_ = true;
+                }
+                for (int k = 3; k > 0; --k) prevOff[k] = prevOff[k - 1];
+                prevOff[0] = q2;
+                if (hist < 4) ++hist;
+                const uint32_t len2 = offToLen_.count(q2) ? offToLen_[q2] : instrLen(ip);
+                q2 += len2;
+            }
+        }
         // 2) 候选：sb==0 的 LOAD/STORE + 每条指令的表达式栈偏移（sp 是静态的）
         auto add = [&](long off, int w = 0) {
             if (off < static_cast<long>(hdr) || bannedSlots_.count(off)) return;
@@ -588,7 +623,16 @@ private:
         else
             fn_ << "define void @j8f" << fi << "(ptr %in, ptr %out) {\n";
         fn_ << "entry:\n";
-        fn_ << "  %frame = alloca [" << frame << " x i8], align 1\n";
+        if (retFrameAddr_) {
+            // 返回帧内地址（结构体返回）：帧必须堆分配，生命周期覆盖调用方的拷贝
+            fn_ << "  %frame = call ptr @j8_alloc(i64 " << frame << ")\n";
+        } else {
+            fn_ << "  %frame = alloca [" << frame << " x i8], align 1\n";
+        }
+        // 帧地址逃逸：LLVM 否则可能把「经指针间接读取」的帧内存储当死代码消除
+        fn_ << "  %frEsc = ptrtoint ptr %frame to i64\n";
+        fn_ << "  store volatile i64 %frEsc, ptr @j8_escape, align 1\n";
+        fn_ << "  call void @j8_keep(ptr %frame)\n";   // 不透明逃逸：禁止 DSE/SROA 消除帧内存储
         // 数组槽区域：独立 alloca（否则动态下标访问会与标量槽别名，标量无法进寄存器）
         curArrays_.clear();
         arrayIdx_.clear();

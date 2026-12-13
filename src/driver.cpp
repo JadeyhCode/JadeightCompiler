@@ -815,17 +815,7 @@ int main(int argc, char* argv[]) {
     const std::string bcOut = output.empty() ? (stem + (bundleOut ? ".j8x" : ".bc")) : output;
 
     if (wantAot) {
-        // 结构体返回（返回类型是结构体）：AOT 的帧 ABI 尚未处理返回值拷贝
-        for (auto& d : prog->decls) {
-            if (d->kind != DeclKind::Function || d->name == "main") continue;
-            Type* rt = sema.resolveType(d->retTypeName);
-            if (rt && rt->kind == TypeKind::Struct) {
-                std::cerr << "j8c: AOT 暂不支持返回结构体的函数 '" << d->name
-                          << "'（解释器/JIT 可用）\n";
-                return 1;
-            }
-        }
-        std::cerr << "j8c: 注意：--aot 仍属实验特性（CALL_IND / 原子 / 异常暂不支持，"
+                std::cerr << "j8c: 注意：--aot 仍属实验特性（CALL_IND / 原子 / 异常暂不支持，"
                      "见 docs/04 的 AOT 一节）；提交可执行文件前请用 j8run 对照验证。\n";
         jadeight::ModuleImage img;
         img.entryFunc = cg.entryFuncIndex;

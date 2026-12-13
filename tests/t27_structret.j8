@@ -1,0 +1,27 @@
+// t27: 结构体返回（解释器/JIT/AOT 三后端）
+struct Pt { u32 x; u32 y; };
+
+struct Pt mk(u32 v) {
+    struct Pt p;
+    p.x = v;
+    p.y = v + 1;
+    return p;
+}
+
+struct Pt addp(struct Pt a, struct Pt b) {
+    struct Pt r;
+    r.x = a.x + b.x;
+    r.y = a.y + b.y;
+    return r;
+}
+
+
+void main() {
+    struct Pt a = mk(7);
+    print(a.x);
+    print(a.y);
+    struct Pt b = mk(10);
+    struct Pt c = addp(a, b);
+    print(c.x);
+    print(c.y);
+}

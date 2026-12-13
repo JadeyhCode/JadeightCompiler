@@ -60,3 +60,6 @@ void j8_memcpy(unsigned long long dst, unsigned long long src, unsigned long lon
 void *j8_dlopen(const char *path, int flags) { return dlopen(path, flags); }
 void *j8_dlsym(void *h, const char *name) { return dlsym(h, name); }
 
+
+/* 帧地址逃逸屏障：阻止 LLVM 把经指针间接读取的帧内存储当死代码消除 */
+void j8_keep(void* p) { (void)p; }
