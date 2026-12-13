@@ -34,7 +34,7 @@ private:
     // 声明
     DeclPtr parseFunctionOrDecl();
     StmtPtr parseSwitch();
-    DeclPtr parseStruct();
+    DeclPtr parseStruct(bool isUnion = false);
     DeclPtr parseProtocol();
     DeclPtr parseImpl();
     DeclPtr parseComponent();

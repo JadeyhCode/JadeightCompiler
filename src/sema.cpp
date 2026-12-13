@@ -183,14 +183,20 @@ int Sema::sizeOf(Type* t) {
 }
 
 int Sema::structSize(Decl* d) {
-    int off = 0;
+    int off = 0, maxSz = 0;
     for (auto& f : d->fields) {
-        f.offset = off;
         Type* ft = resolveType(f.typeName);
-        off += sizeOf(ft);
+        const int fs = sizeOf(ft);
+        if (d->isUnion) {
+            f.offset = 0;                       // union：所有成员共享偏移 0
+            maxSz = std::max(maxSz, fs);
+        } else {
+            f.offset = off;
+            off += fs;
+        }
     }
-    d->structSize = off;
-    return off;
+    d->structSize = d->isUnion ? maxSz : off;
+    return d->structSize;
 }
 
 Type* Sema::resolveType(const std::string& typeName, const std::map<std::string, Type*>* env) {

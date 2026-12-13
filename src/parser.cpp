@@ -188,7 +188,8 @@ std::unique_ptr<Program> Parser::parseProgram() {
 
 DeclPtr Parser::parseFunctionOrDecl() {
     const Token& t = peek();
-    if (t.kind == Tok::KwStruct) return parseStruct();
+    if (t.kind == Tok::KwStruct) return parseStruct(false);
+    if (t.kind == Tok::Ident && t.text == "union") { next(); return parseStruct(true); }
     if (t.kind == Tok::KwProtocol) return parseProtocol();
     if (t.kind == Tok::KwImpl) return parseImpl();
     if (t.kind == Tok::KwComponent) return parseComponent();
@@ -245,8 +246,9 @@ DeclPtr Parser::parseFunctionOrDecl() {
     return fn;
 }
 
-DeclPtr Parser::parseStruct() {
-    auto d = std::make_unique<Decl>(DeclKind::Struct, next().loc); // struct
+DeclPtr Parser::parseStruct(bool isUnion) {
+    auto d = std::make_unique<Decl>(DeclKind::Struct, isUnion ? peek().loc : next().loc);
+    d->isUnion = isUnion;
     if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected struct name"); ok_ = false; return nullptr; }
     d->name = next().text;
     if (!expect(Tok::LBrace, "'{'")) return nullptr;

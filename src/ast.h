@@ -206,6 +206,7 @@ struct Decl {
     // Struct / Component
     std::vector<Field> fields;
     int structSize = 0;
+    bool isUnion = false;   // union：所有字段同偏移，大小取最大
 
     // Protocol
     std::vector<ProtoMethod> methods;
