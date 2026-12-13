@@ -273,7 +273,9 @@ DeclPtr Parser::parseFunctionOrDecl() {
         const bool isGlobal = peek(1).kind == Tok::Ident && peek(2).kind == Tok::Ident &&
                               (peek(3).kind == Tok::Semicolon || peek(3).kind == Tok::Assign ||
                                peek(3).kind == Tok::LBracket);
-        if (!isGlobal) return parseStruct(false);
+        const bool isFn = peek(1).kind == Tok::Ident && peek(2).kind == Tok::Ident &&
+                          peek(3).kind == Tok::LParen;
+        if (!isGlobal && !isFn) return parseStruct(false);
     }
     if (t.kind == Tok::Ident && t.text == "union") { next(); return parseStruct(true); }
     if (t.kind == Tok::KwProtocol) return parseProtocol();
