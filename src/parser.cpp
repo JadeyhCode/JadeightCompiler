@@ -713,6 +713,18 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
     }
 
     if (accept(Tok::Assign)) {
+        // C 常见：char s[N] = "text" —— 展开为逐字节初始化
+        if (s->varDecl->arraySize > 0 && at(Tok::Str)) {
+            const Token st = next();
+            const size_t n = std::min<size_t>(st.text.size(), static_cast<size_t>(s->varDecl->arraySize));
+            for (size_t k = 0; k < n; ++k) {
+                auto lit = std::make_unique<Expr>(ExprKind::IntLit, st.loc);
+                lit->intVal = static_cast<unsigned char>(st.text[k]);
+                s->varDecl->fieldInits.push_back(std::move(lit));
+            }
+            expect(Tok::Semicolon, "';'");
+            return s;
+        }
         if (at(Tok::LBrace)) {
             // 结构体初始化 {a, b, ...}
             next();
