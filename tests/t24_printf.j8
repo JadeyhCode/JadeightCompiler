@@ -1,0 +1,9 @@
+// t24_printf.j8 — 编译期 printf（字面格式串展开）
+void main() {
+    u32 x = 42; i32 y = -7; u64 z = 1234567890123;
+    printf("x=%d y=%d z=%ld\n", x, y, z);
+    printf("str=%s int=%d\n", "hello", 99);
+    printf("100%% done, hex=%x\n", 255);
+    printf("float=%f\n", 3.5);
+    printf("noarg\n");
+}

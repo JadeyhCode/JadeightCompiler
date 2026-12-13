@@ -489,6 +489,25 @@ void Sema::buildHelpers() {
                   ab.exprStmt(ab.call("__print_str", ab.strLit("false")))),
         ab.retVoid()));
 
+    // __print_hex：十六进制（小写）逐位打印
+    {
+        std::string src =
+            "void __print_hex(u64 v) {"
+            "  if (v == 0) { printc('0'); return; }"
+            "  u64 d[16];"
+            "  u32 n = 0;"
+            "  while (v != 0) { d[n] = v & 15; v = v >> 4; n = n + 1; }"
+            "  n = n - 1;"
+            "  printc((u8)(d[n] < 10 ? d[n] + 48 : d[n] + 87));"
+            "  while (n > 0) { n = n - 1; printc((u8)(d[n] < 10 ? d[n] + 48 : d[n] + 87)); }"
+            "}";
+        Lexer lex(src);
+        auto toks = lex.tokenize();
+        Parser p2(std::move(toks));
+        auto pr = p2.parseProgram();
+        if (pr) for (auto& dd : pr->decls) prog_->decls.push_back(std::move(dd));
+    }
+
     // 数值转换 helper
     addFn("__f64_from_u64", "f64", {{"v", "u64"}}, ab.block(
         ab.varDecl("u32", "hi", ab.cast("u32", ab.bin(BinaryOp::Shr, ab.var("v"), ab.intLit(32)))),
@@ -969,6 +988,56 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             for (auto& st : s->body) checkStmt(st.get(), inst, retType);
             break;
         case StmtKind::ExprStmt:
+            if (s->expr && s->expr->kind == ExprKind::Call && s->expr->callee == "printf") {
+                Expr* call = s->expr.get();
+                if (call->args.empty() || call->args[0]->kind != ExprKind::StrLit) {
+                    Diag::error(call->loc, "printf 的格式串必须是字面量（编译期展开）");
+                    return false;
+                }
+                const std::string fmt = call->args[0]->strVal;
+                std::vector<StmtPtr> seq;
+                std::string text;
+                size_t ai = 1;
+                auto flushText = [&]() {
+                    if (text.empty()) return;
+                    auto strE = std::make_unique<Expr>(ExprKind::StrLit, call->loc);
+                    strE->strVal = text;
+                    auto c2 = std::make_unique<Expr>(ExprKind::Call, call->loc);
+                    c2->callee = "__ptext";
+                    c2->args.push_back(std::move(strE));
+                    auto st = std::make_unique<Stmt>(StmtKind::ExprStmt, call->loc);
+                    st->expr = std::move(c2);
+                    seq.push_back(std::move(st));
+                    text.clear();
+                };
+                for (size_t i = 0; i < fmt.size(); ++i) {
+                    if (fmt[i] != '%') { text += fmt[i]; continue; }
+                    if (i + 1 < fmt.size() && fmt[i + 1] == '%') { text += '%'; ++i; continue; }
+                    size_t j = i + 1;
+                    while (j < fmt.size() && (fmt[j] == 'l' || fmt[j] == 'z' || fmt[j] == 'h')) ++j;
+                    if (j >= fmt.size()) { text += fmt[i]; break; }
+                    const char spec = fmt[j];
+                    flushText();
+                    if (ai >= call->args.size()) { Diag::error(call->loc, "printf 实参不足"); return false; }
+                    auto c2 = std::make_unique<Expr>(ExprKind::Call, call->loc);
+                    c2->callee = (spec == 'x' || spec == 'X' || spec == 'p') ? "__phex" : "__pval";
+                    c2->args.push_back(std::move(call->args[ai]));
+                    auto st = std::make_unique<Stmt>(StmtKind::ExprStmt, call->loc);
+                    st->expr = std::move(c2);
+                    seq.push_back(std::move(st));
+                    ++ai;
+                    i = j;
+                }
+                if (ai < call->args.size()) { Diag::error(call->loc, "printf 实参多于格式串"); return false; }
+                flushText();
+                for (auto& st2 : seq) {
+                    if (!checkStmt(st2.get(), inst, retType)) return false;
+                }
+                s->kind = StmtKind::Block;
+                s->body = std::move(seq);
+                s->expr.reset();
+                break;
+            }
             if (s->expr) checkExpr(s->expr.get(), inst);
             break;
         case StmtKind::VarDecl: {
@@ -1766,6 +1835,11 @@ Type* Sema::checkBuiltin(Expr* e, FuncInstance* inst, const std::string& name) {
         }
         return Type::make(TypeKind::U64);
     }
+    if (name == "__ptext" || name == "__pval" || name == "__phex") {
+        arg(0);
+        e->type = Type::make(TypeKind::Void);
+        return e->type;
+    }
     if (name == "print") {
         for (size_t i = 0; i < e->args.size(); ++i) {
             Type* t = checkExpr(e->args[i].get(), inst);
@@ -1991,7 +2065,7 @@ bool Sema::run() {
     // 预实例化 helper（codegen 调用它们时不再新建实例）
     static const char* helperNames[] = {
         "__print_u32", "__print_u64", "__print_i64", "__print_f64",
-        "__print_str", "__print_bool",
+        "__print_str", "__print_bool", "__print_hex",
         "__f64_from_u64", "__f64_from_i64", "__u64_from_f64", "__i64_from_f64",
     };
     for (const char* hn : helperNames) getInstance(hn, {});

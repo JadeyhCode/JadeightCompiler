@@ -1367,6 +1367,43 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
         pushReg(0, w);
         return;
     }
+    if (name == "__ptext") {
+        emitExpr(e->args[0].get(), inst);
+        callHelper("__print_str", 8, inst);     // 文本直打（无换行）
+        return;
+    }
+    if (name == "__pval") {
+        Type* t = e->args[0]->type;
+        emitExpr(e->args[0].get(), inst);
+        if (!t) return;
+        switch (t->kind) {
+            case TypeKind::Char: insT(OP_COUT, TD_U8, ""); em_.popD(1); return;
+            case TypeKind::Bool: callHelper("__print_bool", 1, inst); return;
+            case TypeKind::U8: popReg(0, 1); pushReg(0, 4); insT(OP_COUT, TD_U32, ""); em_.popD(4); return;
+            case TypeKind::U16: popReg(0, 2); pushReg(0, 4); insT(OP_COUT, TD_U32, ""); em_.popD(4); return;
+            case TypeKind::U32: case TypeKind::Ent: insT(OP_COUT, TD_U32, ""); em_.popD(4); return;
+            case TypeKind::I8: case TypeKind::I16: case TypeKind::I32: case TypeKind::I64:
+                coerceOnStack(t, Type::make(TypeKind::I64), inst);
+                callHelper("__print_i64", 8, inst); return;
+            case TypeKind::U64: insT(OP_COUT, TD_U64, ""); em_.popD(8); return;
+            case TypeKind::F64:
+                coerceOnStack(t, Type::make(TypeKind::F64), inst);
+                callHelper("__print_f64", 8, inst); return;
+            case TypeKind::Ptr: {
+                Type* p = t->pointee;
+                if (p && (p->kind == TypeKind::U8 || p->kind == TypeKind::Char)) callHelper("__print_str", 8, inst);
+                else callHelper("__print_u64", 8, inst);
+                return;
+            }
+            default: em_.popD(8); return;
+        }
+    }
+    if (name == "__phex") {
+        emitExpr(e->args[0].get(), inst);
+        coerceOnStack(e->args[0]->type, Type::make(TypeKind::U64), inst);
+        callHelper("__print_hex", 8, inst);
+        return;
+    }
     // 内建
     if (name == "print") {
         for (auto& a : e->args) emitPrint(a.get(), inst);
