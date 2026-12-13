@@ -1,0 +1,58 @@
+// t30: 二叉搜索树（真实 C 程序，无 extern）
+// 标准 C：二叉搜索树（插入、中序遍历、查找、深度）
+#include <stdio.h>
+
+typedef struct TNode {
+    int key;
+    struct TNode* left;
+    struct TNode* right;
+} TNode;
+
+static TNode nodes[16];
+static int used = 0;
+
+static TNode* insert(TNode* root, int k) {
+    if (!root) {
+        TNode* n = &nodes[used];
+        used++;
+        n->key = k;
+        n->left = 0;
+        n->right = 0;
+        return n;
+    }
+    if (k < root->key) root->left = insert(root->left, k);
+    else if (k > root->key) root->right = insert(root->right, k);
+    return root;
+}
+
+static void inorder(TNode* t) {
+    if (!t) return;
+    inorder(t->left);
+    printf("%d ", t->key);
+    inorder(t->right);
+}
+
+static int depth(TNode* t) {
+    if (!t) return 0;
+    int l = depth(t->left), r = depth(t->right);
+    return 1 + (l > r ? l : r);
+}
+
+static int contains(TNode* t, int k) {
+    if (!t) return 0;
+    if (t->key == k) return 1;
+    return k < t->key ? contains(t->left, k) : contains(t->right, k);
+}
+
+int main(void) {
+    TNode* root = 0;
+    int vals[7];
+    vals[0] = 8; vals[1] = 3; vals[2] = 10; vals[3] = 1; vals[4] = 6; vals[5] = 14; vals[6] = 4;
+    for (int i = 0; i < 7; i++) root = insert(root, vals[i]);
+    inorder(root);
+    printf("\n");
+    printf("%d\n", depth(root));
+    printf("%d\n", contains(root, 6));
+    printf("%d\n", contains(root, 99));
+    return 0;
+}

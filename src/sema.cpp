@@ -1473,7 +1473,7 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                     break;
                 case BinaryOp::Lt: case BinaryOp::Le: case BinaryOp::Gt: case BinaryOp::Ge:
                 case BinaryOp::Eq: case BinaryOp::Ne: {
-                    bool num = lt->isNumeric() && rt->isNumeric();
+                    bool num = isArithNumericType(lt) && isArithNumericType(rt);
                     bool ptr = lt->kind == TypeKind::Ptr && rt->kind == TypeKind::Ptr;
                     // C 风格：指针与整数（如 NULL/0）可以比较
                     bool ptrNum = (lt->kind == TypeKind::Ptr && rt->isNumeric()) ||
