@@ -668,16 +668,20 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
         ins(OP_STACK_ALLOC, std::to_string(inst->retBytes + inst->paramBytes + inst->localBytes),
             "frame: ret+params+locals");
     }
-        // 闭包体：env 指针在 R7（调用方设置），先落到临时槽再逐个装入捕获局部
+        // 闭包体：env 指针在当前线程槽（Thread+200），取出后逐个装入捕获局部
     if (inst->fn && !inst->fn->closureCaps.empty()) {
         const int envSlot = tempOffset(inst, 5);
-        storeSlot(7, 8, envSlot);
+        pushReg(10, 8);
+        pushConst(8, 200);
+        insT(OP_ADD, TD_PTR);
+        popReg(1, 8);
+        storeSlot(1, 8, envSlot);          // envSlot 里放的是 &Thread.closureEnv
         for (auto& c : inst->fn->closureCaps) {
             VarSlot* lv = nullptr;
             for (auto& [sid, sl] : inst->slots)
                 if (sl.name == "__cap_" + c.outerName) { lv = &sl; break; }
             if (!lv) continue;
-            loadSlot(1, 8, envSlot);
+            loadPtr(1, 8, envSlot);        // R1 = env
             pushReg(1, 8);
             pushConst(8, static_cast<uint64_t>(c.off));
             insT(OP_ADD, TD_PTR);
@@ -810,6 +814,16 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
                 storeSlot(0, 8, off);
                 loadSlot(0, 8, envSlot);
                 storeSlot(0, 8, off + 8);
+                {   // 线程槽 = env（被调函数入口从这里取）
+                    const int addrSlot = tempOffset(inst, 3);
+                    pushReg(10, 8);
+                    pushConst(8, 200);
+                    insT(OP_ADD, TD_PTR);
+                    popReg(1, 8);
+                    storeSlot(1, 8, addrSlot);
+                    loadSlot(0, 8, envSlot);
+                    storePtr(0, 8, addrSlot);
+                }
             } else if (vd->init) {
                 emitExpr(vd->init.get(), inst);
                 coerceOnStack(vd->init->type, t, inst);

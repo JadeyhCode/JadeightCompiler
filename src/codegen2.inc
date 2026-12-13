@@ -163,7 +163,16 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
                     storeSlot(1, 8, ptrSlot2);
                     storePtr(2, w, ptrSlot2);
                 }
-                loadSlot(7, 8, envSlot);        // 被调方在调用函数指针前不需要再看 R7，直接读它
+                {
+                    const int addrSlot2 = tempOffset(inst, 4);
+                    pushReg(10, 8);
+                    pushConst(8, 200);
+                    insT(OP_ADD, TD_PTR);
+                    popReg(1, 8);
+                    storeSlot(1, 8, addrSlot2);
+                    loadSlot(0, 8, envSlot);
+                    storePtr(0, 8, addrSlot2);      // 线程槽 = env
+                }
             }
             ins(OP_FUNC_ADDR, std::to_string(e->fnIdx));
             em_.pushD(8);
@@ -989,9 +998,18 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
         loadSlot(3, 8, it->second.offset);
     }
     if (rc->isClosure) {
-        // 闭包目标：变量布局 {fn, env}，env 通过 R7 传给被调函数入口
+        // 闭包目标：变量布局 {fn, env}，env 写进线程槽（Thread+200）供函数入口读取
         auto it2 = inst->slots.find(rc->fnPtrSlot);
-        if (it2 != inst->slots.end()) loadSlot(7, 8, it2->second.offset + 8);
+        if (it2 != inst->slots.end()) {
+            const int addrSlot = tempOffset(inst, 3);
+            pushReg(10, 8);
+            pushConst(8, 200);
+            insT(OP_ADD, TD_PTR);
+            popReg(1, 8);
+            storeSlot(1, 8, addrSlot);
+            loadSlot(0, 8, it2->second.offset + 8);
+            storePtr(0, 8, addrSlot);
+        }
     }
     ins(OP_SCOPE_PUSH, "", "call *");
     if (rc->indRetBytes > 0) {

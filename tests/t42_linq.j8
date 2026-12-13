@@ -22,4 +22,12 @@ void main() {
     map_u64(big, 3, obig, |x| x + 1);
     print(obig[0]);
     print(obig[2]);
+
+    // 捕获闭包作回调：按值捕获 delta
+    int delta = 100;
+    map_i32(src, 3, dst, |x| x + delta);
+    print(dst[0]);
+    print(dst[2]);
+    int k2 = 3;
+    print(reduce_i32(src, 4, k2, |acc, x| acc + x * k2));
 }
