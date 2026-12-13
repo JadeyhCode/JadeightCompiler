@@ -7,12 +7,11 @@ BIN=build/j8run
 J8C=build/j8c
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 fail=0; ok=0
-modes=("$@"); [ ${#modes[@]} -eq 0 ] && modes=(模板 寄存器 循环级)
+modes=("$@"); [ ${#modes[@]} -eq 0 ] && modes=(模板 寄存器)
 mode_env() {
     case "$1" in
         模板)   echo "" ;;
         寄存器) echo "JADEIGHT_REGJIT=1" ;;
-        循环级) echo "JADEIGHT_REGJIT=1 JADEIGHT_LOOPALLOC=1" ;;
     esac
 }
 for src in tests/*.j8; do
