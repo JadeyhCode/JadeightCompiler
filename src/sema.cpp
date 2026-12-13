@@ -1474,6 +1474,16 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                     break;
                 case BinaryOp::Lt: case BinaryOp::Le: case BinaryOp::Gt: case BinaryOp::Ge:
                 case BinaryOp::Eq: case BinaryOp::Ne: {
+                    // 有符号变量与小的无符号字面量比较：按有符号语义（C 的整型常量类型为 int）
+                    if (lt->isSigned() && rt->kind == TypeKind::U32 && e->rhs->kind == ExprKind::IntLit &&
+                        e->rhs->intVal <= 0x7FFFFFFFULL) {
+                        e->rhs->type = Type::make(TypeKind::I32);
+                        rt = e->rhs->type;
+                    } else if (rt->isSigned() && lt->kind == TypeKind::U32 && e->lhs->kind == ExprKind::IntLit &&
+                               e->lhs->intVal <= 0x7FFFFFFFULL) {
+                        e->lhs->type = Type::make(TypeKind::I32);
+                        lt = e->lhs->type;
+                    }
                     bool num = isArithNumericType(lt) && isArithNumericType(rt);
                     bool ptr = lt->kind == TypeKind::Ptr && rt->kind == TypeKind::Ptr;
                     // C 风格：指针与整数（如 NULL/0）可以比较

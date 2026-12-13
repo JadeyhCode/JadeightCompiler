@@ -1,0 +1,30 @@
+// t33: 哈希表（int 键、链式冲突、postfix、有符号比较）
+#include <stdio.h>
+typedef struct E { int key; int val; int next; } E;
+static E tb[8];
+static int b[4];
+static int cnt = 0;
+static int hash(int k) { return k % 4; }
+static int find(int key) {
+    int bb = hash(key);
+    for (int e = b[bb]; e != -1; e = tb[e].next)
+        if (tb[e].key == key) return e;
+    return -1;
+}
+static void put(int key, int val) {
+    int e = find(key);
+    if (e >= 0) { tb[e].val = val; return; }
+    e = cnt++;
+    tb[e].key = key; tb[e].val = val;
+    int bb = hash(key);
+    tb[e].next = b[bb];
+    b[bb] = e;
+}
+int main(void) {
+    for (int i = 0; i < 4; i++) b[i] = -1;
+    put(1, 10); put(2, 20); put(1, 11);
+    int e = find(1);
+    printf("%d\n", e >= 0 ? tb[e].val : -1);
+    printf("%d\n", cnt);
+    return 0;
+}
