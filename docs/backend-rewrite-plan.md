@@ -2,13 +2,17 @@
 
 日期：2026-12-13 · 分支 `backend-rewrite` · 基线 tag `pre-backend-rewrite-20261213-172410`
 
-## 现状
+## 现状（已核实）
 
-`src/aot.cpp` 的 Emitter 用统一模型翻译字节码：
-- `pushTyped(absOff, td, v)`：把值按 `td` 截断后**存成 i64** 写入帧槽或 `%regN`；
-- `popTyped(absOff, td)`：从槽里读出后按 `td` 转回 IR 类型（截断/扩展）；
-- 栈槽一律 i64 → LLVM 的 SROA/mem2reg 能提升，但**类型信息在槽边界丢失**：
-  地址链变成 i64 往返（`ptrtoint`/`inttoptr`）、小整数每次都做 trunc/zext。
+`src/aot.cpp` 的 `ld(td,off)`/`st(td,off,v)` **已经是按访问类型化的**（`load/store irTy(td)`，每条
+指令按自己的 td 收发），所以「把槽从 i64 改成类型化」这一层实际上不存在——原设计文档 S1 的
+前提有误，已修正。
+
+真正的剩余差距只有两处：
+1. **指针值的表示**：VM 把地址存成 i64（`ptrtoint`），地址运算在 i64 域做，访问时再 `inttoptr`；
+   LLVM 因此看不到指针来源（84 轮的来源跟踪只覆盖了 mode1 访问，算术仍在 i64 域）。
+2. **循环形状**：字节码的栈式循环靠 LLVM 的 mem2reg 恢复，形状不如 C 的规范循环，
+   LLVM 的调度/向量化收益打折。
 
 ## 目标
 
