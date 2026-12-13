@@ -241,9 +241,10 @@ int main(int argc, char* argv[]) {
         // 帧槽/寄存器的 alloca 会全部留在内存里（性能差 3 倍）。
         const std::string optPath = output + ".opt.ll";
         const std::string llc = "llc-14";
-        // 默认只跑 llc（IR 里还有未初始化读等 UB，满管线 -O3 会暴露出来）；
-        // J8C_AOT_OPT=1 可打开完整 opt -O3（性能到 C 级，但目前会在部分用例上崩）。
-        const bool wantOpt = std::getenv("J8C_AOT_OPT") != nullptr;
+        // 默认跑完整 -O3 管线：llc 自带的 -O3 不做 mem2reg/SROA，
+        // 帧槽/寄存器的 alloca 会全部留在内存里（性能差 2.4 倍）。
+        // J8C_AOT_NO_OPT=1 可退回仅 llc（对照/缺 opt-14 时）。
+        const bool wantOpt = std::getenv("J8C_AOT_NO_OPT") == nullptr;
         const bool optOk = wantOpt && run("opt-14 -opaque-pointers -O3 '" + llPath + "' -o '" + optPath + "'") == 0;
         const std::string inIr = optOk ? optPath : llPath;
         if (run(llc + " -opaque-pointers -relocation-model=pic -O3 -filetype=obj '" + inIr + "' -o '" + objPath + "'") != 0) {
