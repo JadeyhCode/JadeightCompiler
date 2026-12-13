@@ -40,6 +40,7 @@ bool Parser::isTypeToken(const Token& t) const {
 // 解析类型名（带指针后缀），返回名字字符串与 resolved 指针（可为空，语义分析再解析）
 bool Parser::parseTypeName(std::string& out, Type*& resolved) {
     resolved = nullptr;
+    while (at(Tok::KwConst)) next();   // C：类型前的 const 限定符
     const Token& t = peek();
     std::string base;
     if (t.kind == Tok::KwVoid) { base = "void"; next(); }
@@ -123,8 +124,9 @@ bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVari
             // C 风格: Type name  或 Swift 风格: name: Type
             std::string tn; Type* t = nullptr;
             Param p;
-            if (isTypeToken(peek()) && (isTypeToken(peek(1)) || at(Tok::KwEnt, 1) ||
-                                        (peek(1).kind == Tok::Ident) || at(Tok::Star, 1))) {
+            if ((isTypeToken(peek()) || at(Tok::KwConst)) &&
+                (isTypeToken(peek(1)) || at(Tok::KwEnt, 1) || at(Tok::KwConst, 1) ||
+                 (peek(1).kind == Tok::Ident) || at(Tok::Star, 1))) {
                 if (!parseTypeName(tn, t)) return false;
                 if (at(Tok::Star)) return false;
                 p.typeName = tn;
