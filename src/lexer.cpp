@@ -129,13 +129,16 @@ Token Lexer::lexNumber() {
     if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) {
         s += advance(); s += advance();
         while (std::isxdigit(static_cast<unsigned char>(peek()))) s += advance();
+        while (peek() == 'u' || peek() == 'U' || peek() == 'l' || peek() == 'L') s += advance();
         t.intVal = std::strtoull(s.c_str(), nullptr, 16);
     } else if (peek() == '0' && (peek(1) == 'b' || peek(1) == 'B')) {
         s += advance(); s += advance();
         while (peek() == '0' || peek() == '1') s += advance();
+        while (peek() == 'u' || peek() == 'U' || peek() == 'l' || peek() == 'L') s += advance();
         t.intVal = std::strtoull(s.c_str(), nullptr, 2);
     } else {
         while (std::isdigit(static_cast<unsigned char>(peek()))) s += advance();
+        while (peek() == 'u' || peek() == 'U' || peek() == 'l' || peek() == 'L') s += advance();
         if (peek() == '.' && std::isdigit(static_cast<unsigned char>(peek(1)))) {
             isFloat = true;
             s += advance();
