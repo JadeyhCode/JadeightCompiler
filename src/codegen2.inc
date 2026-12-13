@@ -1398,6 +1398,23 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
             default: em_.popD(8); return;
         }
     }
+    if (name == "__pfp") {
+        FuncInstance* h = helper("__pfp");
+        if (!h) return;
+        emitExpr(e->args[0].get(), inst);              // prec
+        coerceOnStack(e->args[0]->type, Type::make(TypeKind::U64), inst);
+        popReg(4, 8);
+        emitExpr(e->args[1].get(), inst);              // v（f64 位模式 8 字节）
+        coerceOnStack(e->args[1]->type, Type::make(TypeKind::F64), inst);
+        popReg(5, 8);
+        ins(OP_SCOPE_PUSH, "", "call helper __pfp");
+        pushReg(4, 8);
+        pushReg(5, 8);
+        ins(OP_STACK_MOVE, "16", "frame base");
+        em_.popD(16);
+        ins(OP_CALL, std::to_string(instanceIndex(h)) + ", 0, 0", "call helper __pfp");
+        return;
+    }
     if (name == "__pwdec") {
         // 双参 helper：R4/R5 传参（callHelper 只支持单寄存器，这里手写调用序列）
         FuncInstance* h = helper("__pwdec");

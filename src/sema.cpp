@@ -508,6 +508,32 @@ void Sema::buildHelpers() {
         if (pr) for (auto& dd : pr->decls) prog_->decls.push_back(std::move(dd));
     }
 
+    // __pfp：浮点定精度（%.2f）：整数部分 + '.' + 小数补零
+    {
+        std::string src =
+            "void __pfp(u64 prec, f64 v) {"
+            "  if (v < 0.0) { printc('-'); v = 0.0 - v; }"
+            "  u64 ip = (u64)v;"
+            "  f64 frac = v - (f64)ip;"
+            "  f64 scale = 1.0;"
+            "  for (u64 i = 0; i < prec; i = i + 1) { scale = scale * 10.0; }"
+            "  u64 fp = (u64)(frac * scale + 0.5);"
+            "  if (fp >= (u64)scale) { ip = ip + 1; fp = 0; }"
+            "  __print_u64(ip);"
+            "  if (prec == 0) { return; }"
+            "  printc('.');"
+            "  u64 d = 1; u64 t = fp;"
+            "  while (t >= 10) { t = t / 10; d = d + 1; }"
+            "  while (d < prec) { printc('0'); d = d + 1; }"
+            "  __print_u64(fp);"
+            "}";
+        Lexer lex(src);
+        auto toks = lex.tokenize();
+        Parser p2(std::move(toks));
+        auto pr = p2.parseProgram();
+        if (pr) for (auto& dd : pr->decls) prog_->decls.push_back(std::move(dd));
+    }
+
     // __pwdec：十进制宽度（右对齐空格填充）
     {
         std::string src =
@@ -1052,9 +1078,14 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                         width = width * 10 + (fmt[j] - '0');
                         ++j;
                     }
+                    int prec = -1;
                     if (j < fmt.size() && fmt[j] == '.') {
                         ++j;
-                        while (j < fmt.size() && fmt[j] >= '0' && fmt[j] <= '9') ++j;
+                        prec = 0;
+                        while (j < fmt.size() && fmt[j] >= '0' && fmt[j] <= '9') {
+                            prec = prec * 10 + (fmt[j] - '0');
+                            ++j;
+                        }
                     }
                     while (j < fmt.size() && (fmt[j] == 'l' || fmt[j] == 'z' || fmt[j] == 'h')) ++j;
                     if (j >= fmt.size()) { text += fmt[i]; break; }
@@ -1063,9 +1094,16 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                     if (ai >= call->args.size()) { Diag::error(call->loc, "printf 实参不足"); return false; }
                     auto c2 = std::make_unique<Expr>(ExprKind::Call, call->loc);
                     const bool decSpec = (spec == 'd' || spec == 'i' || spec == 'u');
+                    const bool floatSpec = (spec == 'f' || spec == 'F' || spec == 'g' || spec == 'G' || spec == 'e' || spec == 'E');
                     c2->callee = (spec == 'x' || spec == 'X' || spec == 'p') ? "__phex"
                               : (spec == 'o') ? "__poct"
+                              : (floatSpec && prec >= 0) ? "__pfp"
                               : (width > 0 && decSpec) ? "__pwdec" : "__pval";
+                    if (floatSpec && prec >= 0) {
+                        auto pE = std::make_unique<Expr>(ExprKind::IntLit, call->loc);
+                        pE->intVal = static_cast<uint64_t>(prec);
+                        c2->args.push_back(std::move(pE));
+                    }
                     if (width > 0 && decSpec) {
                         auto wE = std::make_unique<Expr>(ExprKind::IntLit, call->loc);
                         wE->intVal = static_cast<uint64_t>(width);
@@ -1885,6 +1923,11 @@ Type* Sema::checkBuiltin(Expr* e, FuncInstance* inst, const std::string& name) {
         }
         return Type::make(TypeKind::U64);
     }
+    if (name == "__pfp") {
+        arg(0); arg(1);
+        e->type = Type::make(TypeKind::Void);
+        return e->type;
+    }
     if (name == "__pwdec") {
         arg(0); arg(1);
         e->type = Type::make(TypeKind::Void);
@@ -2120,7 +2163,7 @@ bool Sema::run() {
     // 预实例化 helper（codegen 调用它们时不再新建实例）
     static const char* helperNames[] = {
         "__print_u32", "__print_u64", "__print_i64", "__print_f64",
-        "__print_str", "__print_bool", "__print_hex", "__print_oct", "__pwdec",
+        "__print_str", "__print_bool", "__print_hex", "__print_oct", "__pwdec", "__pfp",
         "__f64_from_u64", "__f64_from_i64", "__u64_from_f64", "__i64_from_f64",
     };
     for (const char* hn : helperNames) getInstance(hn, {});

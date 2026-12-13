@@ -8,4 +8,5 @@ void main() {
     printf("noarg\n");
     printf("c=%c u=%u o=%o\n", 'A', 42, 8);
     printf("w=[%5d][%3d][%d]\n", 42, 7, 9);
+    printf("f2=%.2f f0=%.0f f3=%.3f\n", 3.14159, 2.6, 1.0);
 }
