@@ -17,6 +17,7 @@ struct VarSlot {
     bool isParam = false;
     bool isConst = false;
     bool isArray = false;    // 局部数组（VarRef 取值 = 地址）
+    bool isStatic = false;   // static 局部：存储在堆块（R15 基址）
     Type* type = nullptr;
     std::string name;
 };

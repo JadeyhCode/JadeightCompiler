@@ -220,7 +220,11 @@ private:
     std::map<std::string, std::string> gotoLabels_;   // C 标签 → 字节码标签
     std::set<std::string> definedLabels_;
     void collectLabels(Stmt* s, FuncInstance* inst);
-    int bitWidthOfMember(Expr* e);  // break, continue
+    int bitWidthOfMember(Expr* e);
+    std::map<std::string, int> staticOff_;                 // 实例::变量 → 静态块内偏移
+    std::map<int, std::vector<uint8_t>> staticData_;       // 偏移 → 初始字节
+    int staticTotal_ = 0;
+    void planStatics();  // break, continue
 };
 
 } // namespace j8

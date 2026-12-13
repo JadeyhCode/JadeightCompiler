@@ -459,6 +459,11 @@ StmtPtr Parser::parseStmt() {
     }
     if (t.kind == Tok::KwReturn) return parseReturn();
     if (t.kind == Tok::KwConst) return parseVarDecl(true);
+    // static 局部（C 兼容）：static [const] T name = const;
+    if (t.kind == Tok::Ident && t.text == "static") {
+        if (peek(1).kind == Tok::KwConst) return parseVarDecl(true, true);
+        return parseVarDecl(false, true);
+    }
     if (isTypeToken(t)) {
         // 变量声明 vs 表达式语句（类型名开头一定是声明，因为表达式不能以类型名开头）
         // 需要前瞻：Type Ident (;|=|,)
@@ -622,10 +627,12 @@ StmtPtr Parser::parseFor() {
     return s;
 }
 
-StmtPtr Parser::parseVarDecl(bool isConst) {
+StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
     auto s = std::make_unique<Stmt>(StmtKind::VarDecl, peek().loc);
     s->varDecl = std::make_unique<VarDeclStmt>();
     s->varDecl->isConst = isConst;
+    s->varDecl->isStatic = isStatic;
+    if (isStatic) next(); // static
     if (isConst) next(); // const
     if (!parseTypeName(s->varDecl->typeName, s->varDecl->type)) {
         ok_ = false;

@@ -210,7 +210,41 @@ void CodeGen::pruneUnreachable() {
     mainIndex_ = -1;
     for (size_t i = 0; i < sema_->instances.size(); ++i)
         if (sema_->instances[i]->isMain) { mainIndex_ = static_cast<int>(i); break; }
+    planStatics();
     measureAll();   // 重新计数（大小/标签按新集合）
+}
+
+void CodeGen::planStatics() {
+    staticOff_.clear();
+    staticData_.clear();
+    staticTotal_ = 0;
+    std::function<void(Stmt*, FuncInstance*)> scanStatic = [&](Stmt* st, FuncInstance* inst) {
+        if (!st) return;
+        if (st->kind == StmtKind::VarDecl && st->varDecl && st->varDecl->isStatic) {
+            VarDeclStmt* vd = st->varDecl.get();
+            const std::string key = inst->key + "::" + vd->name;
+            if (staticOff_.count(key)) return;
+            int w = 8;
+            auto it = inst->slots.find(vd->varId);
+            if (it != inst->slots.end() && it->second.width > 0) w = it->second.width;
+            const int off = staticTotal_;
+            staticOff_[key] = off;
+            std::vector<uint8_t> bytes(static_cast<size_t>(w), 0);
+            if (vd->init && vd->init->constVal && vd->init->constVal->valid && !vd->init->constVal->isFloat) {
+                const uint64_t v = vd->init->constVal->i;
+                for (int b = 0; b < w && b < 8; ++b) bytes[static_cast<size_t>(b)] = static_cast<uint8_t>((v >> (b * 8)) & 0xFF);
+            }
+            staticData_[off] = std::move(bytes);
+            staticTotal_ += w;
+            return;
+        }
+        for (auto& b : st->body) scanStatic(b.get(), inst);
+        scanStatic(st->single.get(), inst);
+        scanStatic(st->catchBody.get(), inst);
+        for (auto& c : st->cases) scanStatic(c.body.get(), inst);
+        scanStatic(st->defaultBody.get(), inst);
+    };
+    for (auto* inst : sema_->instances) scanStatic(inst->compileBody, inst);
 }
 
 void CodeGen::layoutData() {
@@ -500,6 +534,27 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
         // 不会与局部槽共用同一段地址（否则 AOT 里 u64 压栈与 u32 局部槽会混宽）。
         ins(OP_STACK_ALLOC, std::to_string(inst->retBytes + inst->paramBytes + inst->localBytes),
             "frame: ret+params+locals");
+        // static 局部：堆块（R15 基址）+ 一次性初始化
+        if (staticTotal_ > 0) {
+            const int pslot = tempOffset(inst, 0);
+            ins(OP_NEW_ARRAY, std::to_string(staticTotal_) + " " + std::to_string(pslot), "static block");
+            insT(OP_LOAD, kRegLoad(VmNum::U64), "R15, 0, " + std::to_string(pslot), "static base -> R15");
+            for (auto& [soff, bytes] : staticData_) {
+                ins(OP_MOV, "R0, R15");                             // R0 = R15（MOV 无 TD）
+                insT(OP_MOVI, kRegMovi(VmNum::U64), "R1, " + std::to_string(soff + 0 == 0 ? 0 : soff));
+                pushReg(0, 8);
+                pushReg(1, 8);
+                insT(OP_ADD, TD_PTR);
+                popReg(0, 8);
+                storeSlot(0, 8, tempOffset(inst, 1));
+                uint64_t v = 0;
+                for (size_t b = 0; b < bytes.size() && b < 8; ++b) v |= static_cast<uint64_t>(bytes[b]) << (b * 8);
+                const int w = static_cast<int>(bytes.size());
+                pushConst(w, v);
+                popReg(0, w);
+                storePtr(0, w, tempOffset(inst, 1));
+            }
+        }
         ins(OP_GET_ADDRS);
         insT(OP_POP_REG, kRegPop(VmNum::U64), "R11", "mgr");
         insT(OP_POP_REG, kRegPop(VmNum::U64), "R10", "ds");
@@ -605,6 +660,7 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
         }
         case StmtKind::VarDecl: {
             VarDeclStmt* vd = s->varDecl.get();
+            if (vd->isStatic) break;   // 静态局部：初始化在 main 序言，无运行期代码
             VarSlot* vs = nullptr;
             for (auto& [id, slot] : inst->slots) {
                 if (slot.name == vd->name) { vs = &slot; break; }

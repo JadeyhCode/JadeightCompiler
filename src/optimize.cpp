@@ -68,6 +68,7 @@ Stmt* cloneStmt(const Stmt* s) {
         n->varDecl->type = s->varDecl->type;
         n->varDecl->init = ExprPtr(cloneExpr(s->varDecl->init.get()));
         n->varDecl->isConst = s->varDecl->isConst;
+        n->varDecl->isStatic = s->varDecl->isStatic;
         n->varDecl->varId = s->varDecl->varId;
         for (auto& fi : s->varDecl->fieldInits) n->varDecl->fieldInits.push_back(ExprPtr(cloneExpr(fi.get())));
     }
@@ -307,6 +308,7 @@ void Optimizer::propagateStmts(std::vector<StmtPtr>& stmts, std::map<std::string
         switch (s->kind) {
             case StmtKind::VarDecl: {
                 VarDeclStmt* vd = s->varDecl.get();
+                if (vd && vd->isStatic) { known.erase(vd->name); known.clear(); break; }
                 if (vd && vd->init) {
                     markKnownVars(vd->init.get(), known);
                     { Expr* _r = foldExpr(vd->init.get()); if (_r != vd->init.get()) vd->init = ExprPtr(_r); };

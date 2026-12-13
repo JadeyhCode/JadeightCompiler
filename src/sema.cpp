@@ -842,7 +842,7 @@ void Sema::layoutLocals(FuncInstance* inst) {
     int cum = 0;
     // 按 varId（声明顺序）布局，跳过参数
     for (auto& [id, vs] : inst->slots) {
-        if (vs.isParam) continue;
+        if (vs.isParam || vs.isStatic) continue;
         vs.offset = baseLocal + cum;
         cum += vs.width;
     }
@@ -973,10 +973,22 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             if (t->kind == TypeKind::Ptr && vd->arraySize > 0) vs.width = vd->arraySize * sizeOf(t->pointee);
             if (vs.width <= 0) vs.width = 8;
             vs.name = vd->name;
+            vs.isStatic = vd->isStatic;
             int id = nextVarId_++;
             inst->slots[id] = vs;
             inst->localVarIds[vd->name] = id;
             vd->varId = id;
+            if (vd->isStatic) {
+                if (vd->init) {
+                    checkExpr(vd->init.get(), inst);
+                    if (!vd->init->constVal || !vd->init->constVal->valid) {
+                        Diag::error(s->loc, "static local '" + vd->name + "' requires a constant initializer");
+                        return false;
+                    }
+                }
+                vd->varId = id;
+                break;
+            }
             if (!vd->fieldInits.empty()) {
                 if (vd->arraySize > 0) {
                     // 数组初始化列表：T name[N] = { ... }

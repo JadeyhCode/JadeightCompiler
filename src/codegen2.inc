@@ -140,6 +140,20 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
         case ExprKind::VarRef: {
             VarSlot* vs = findSlot(inst, e->name);
             if (!vs) { pushConst(8, 0); break; }
+            if (vs->isStatic) {
+                auto so = staticOff_.find(inst->key + "::" + vs->name);
+                if (so == staticOff_.end()) { pushConst(8, 0); break; }
+                pushReg(15, 8);
+                pushConst(8, static_cast<uint64_t>(so->second));
+                insT(OP_ADD, TD_PTR);
+                int w = typeWidth(t);
+                if (w <= 0) w = 8;
+                popReg(0, 8);
+                storeSlot(0, 8, tempOffset(inst, 0));
+                loadPtr(0, w, tempOffset(inst, 0));
+                pushReg(0, w);
+                break;
+            }
             if (t->isStruct() || t->kind == TypeKind::Ptr) {
                 if (vs->isParam) { loadSlot(0, 8, vs->offset); pushReg(0, 8); }
                 else if (t->kind == TypeKind::Ptr && vs->isArray) {
@@ -370,6 +384,14 @@ void CodeGen::emitAddress(Expr* e, FuncInstance* inst) {
         case ExprKind::VarRef: {
             VarSlot* vs = findSlot(inst, e->name);
             if (!vs) { pushConst(8, 0); break; }
+            if (vs->isStatic) {
+                auto so = staticOff_.find(inst->key + "::" + vs->name);
+                if (so == staticOff_.end()) { pushConst(8, 0); break; }
+                pushReg(15, 8);
+                pushConst(8, static_cast<uint64_t>(so->second));
+                insT(OP_ADD, TD_PTR);
+                break;
+            }
             if (e->type && (e->type->isStruct() || e->type->kind == TypeKind::Ptr)) {
                 if (vs->isParam) { loadSlot(0, 8, vs->offset); pushReg(0, 8); }
                 else { ins(OP_LEA, "0, " + std::to_string(vs->offset)); em_.pushD(8); }
@@ -682,7 +704,7 @@ void CodeGen::emitAssign(Expr* e, FuncInstance* inst) {
     // 对普通标量赋值纯属绕路；直写同时让 JIT 的循环寄存器分配能认领这个槽。
     if (e->lhs && e->lhs->kind == ExprKind::VarRef) {
         VarSlot* vs = findSlot(inst, e->lhs->name);
-        if (vs && !vs->isArray && !t->isStruct() && t->kind != TypeKind::Exist &&
+        if (vs && !vs->isArray && !vs->isStatic && !t->isStruct() && t->kind != TypeKind::Exist &&
             t->kind != TypeKind::Void && !(vs->isParam && t->kind == TypeKind::Ptr)) {
             const int w = typeWidth(t);
             if (w > 0) {

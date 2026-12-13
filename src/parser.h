@@ -52,7 +52,7 @@ private:
     StmtPtr parseWhile();
     StmtPtr parseDoWhile();
     StmtPtr parseFor();
-    StmtPtr parseVarDecl(bool isConst);
+    StmtPtr parseVarDecl(bool isConst, bool isStatic = false);
     StmtPtr parseReturn();
     StmtPtr parseExprStmt();
 

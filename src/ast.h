@@ -114,6 +114,7 @@ struct VarDeclStmt {
     Type* type = nullptr;
     ExprPtr init;              // 可为空
     bool isConst = false;
+    bool isStatic = false;
     int varId = -1;
     int arraySize = 0;         // >0: T name[N] 数组局部
     // 结构体初始化 {a, b, ...}

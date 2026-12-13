@@ -147,6 +147,22 @@ struct PhaseTimer {
 } // namespace
 
 
+// 程序中是否有 static 局部（AOT 暂不支持：NEW_ARRAY 的帧槽写在 VM 栈上，与 %frame 不同步）
+static bool stmtHasStaticLocal(const Stmt* st) {
+    if (!st) return false;
+    if (st->kind == StmtKind::VarDecl && st->varDecl && st->varDecl->isStatic) return true;
+    for (auto& b : st->body) if (stmtHasStaticLocal(b.get())) return true;
+    if (stmtHasStaticLocal(st->single.get())) return true;
+    if (stmtHasStaticLocal(st->catchBody.get())) return true;
+    for (auto& c : st->cases) if (stmtHasStaticLocal(c.body.get())) return true;
+    return stmtHasStaticLocal(st->defaultBody.get());
+}
+static bool programHasStaticLocals(const Program* prog) {
+    if (!prog) return false;
+    for (auto& d : prog->decls) if (d && stmtHasStaticLocal(d->body.get())) return true;
+    return false;
+}
+
 // ---- 预处理：对象式宏 #define NAME value（token 级展开，字符串/注释里不受影响）----
 static bool preprocessMacros(std::vector<Token>& toks) {
     std::map<std::string, std::string> macros;
@@ -379,6 +395,10 @@ int main(int argc, char* argv[]) {
     const std::string baseOut = output.empty() ? stem : output;
     const std::string bcOut = output.empty() ? (stem + (bundleOut ? ".j8x" : ".bc")) : output;
 
+    if (wantAot && programHasStaticLocals(prog.get())) {
+        std::cerr << "j8c: AOT 暂不支持 static 局部变量（解释器/JIT 可用；AOT 的帧槽与 VM 栈不同步）\n";
+        return 1;
+    }
     if (wantAot) {
         std::cerr << "j8c: 注意：--aot 仍属实验特性（CALL_IND / 原子 / 异常暂不支持，"
                      "见 docs/04 的 AOT 一节）；提交可执行文件前请用 j8run 对照验证。\n";
