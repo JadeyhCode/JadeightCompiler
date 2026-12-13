@@ -878,7 +878,8 @@ int main(int argc, char* argv[]) {
             // 可选：按本机微架构生成（与 C 的 -march=native 对照；默认关，保证产物可移植）
             const std::string nativeFlag = std::getenv("J8C_AOT_NATIVE") ? " -mcpu=native" : "";
             const bool wantOpt = std::getenv("J8C_AOT_NO_OPT") == nullptr;
-            const bool optOk = wantOpt && run("opt-14 -opaque-pointers -O3 '" + llPath + "' -o '" + optPath + "'") == 0;
+            // opt 失败（含 LLVM 自身崩溃）时回退到原始 IR；崩溃输出静默
+            const bool optOk = wantOpt && run("opt-14 -opaque-pointers -O3 '" + llPath + "' -o '" + optPath + "' 2>/dev/null") == 0;
             const std::string inIr = optOk ? optPath : llPath;
             if (run(llc + nativeFlag + " -opaque-pointers -relocation-model=pic -O3 -filetype=obj '" + inIr + "' -o '" + objPath + "'") != 0) {
                 std::cerr << "j8c: llc-14 失败（需要 llvm-14；IR 保留在 " << llPath << "）\n";

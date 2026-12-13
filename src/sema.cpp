@@ -1211,6 +1211,7 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             vs.name = vd->name;
             vs.isStatic = vd->isStatic;
             vs.isConst = vd->isConst;
+            vs.arrayDim2 = vd->arrayDim2;
             int id = nextVarId_++;
             inst->slots[id] = vs;
             inst->localVarIds[vd->name] = id;
@@ -1555,6 +1556,17 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
             if (at->kind != TypeKind::Ptr) {
                 Diag::error(e->loc, "cannot index non-pointer '" + at->str() + "'");
                 e->type = Type::err();
+            } else if (e->lhs->kind == ExprKind::VarRef) {
+                VarSlot* vs = findVar(inst, e->lhs->name);
+                if (vs && vs->arrayDim2 > 0) {
+                    // 二维数组：第一维索引得到行指针（宽度 = 行宽 2）
+                    e->type = at;
+                    e->intVal = static_cast<uint64_t>(vs->arrayDim2);
+                    e->lvalue = false;
+                } else {
+                    e->type = at->pointee;
+                    e->lvalue = true;
+                }
             } else {
                 e->type = at->pointee;
                 e->lvalue = true;

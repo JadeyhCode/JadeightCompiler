@@ -824,7 +824,7 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
     if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; return nullptr; }
     s->varDecl->name = next().text;
 
-    // 数组声明: T name[N]
+    // 数组声明: T name[N] 或 T name[N][M]
     if (accept(Tok::LBracket)) {
         if (at(Tok::Int)) {
             s->varDecl->arraySize = static_cast<int>(next().intVal);
@@ -833,6 +833,18 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
             ok_ = false;
         }
         expect(Tok::RBracket, "']'");
+        // 二维数组：[N][M] → 扁平 N*M，行宽 M
+        if (accept(Tok::LBracket)) {
+            if (at(Tok::Int)) {
+                const int m = static_cast<int>(next().intVal);
+                s->varDecl->arrayDim2 = m;
+                s->varDecl->arraySize *= m;
+            } else {
+                Diag::error(peek().loc, "array size must be a constant integer");
+                ok_ = false;
+            }
+            expect(Tok::RBracket, "']'");
+        }
     }
 
     if (accept(Tok::Assign)) {

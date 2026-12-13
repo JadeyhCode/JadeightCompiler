@@ -317,7 +317,7 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
         }
         case ExprKind::Index: {
             emitAddress(e, inst);
-            loadThroughAddress(t, inst);
+            if (e->intVal == 0) loadThroughAddress(t, inst);   // 2D 行索引：地址即值
             break;
         }
         case ExprKind::Member: {
@@ -513,6 +513,7 @@ void CodeGen::emitAddress(Expr* e, FuncInstance* inst) {
             Type* elem = e->lhs->type ? e->lhs->type->pointee : nullptr;
             int size = 1;
             if (elem) size = sema_->sizeOf(elem);
+            if (e->intVal > 0) size *= static_cast<int>(e->intVal);   // 二维数组：一维索引跨整行
             if (size > 1) {
                 pushConst(8, static_cast<uint64_t>(size));
                 insT(OP_MUL, TD_U64);

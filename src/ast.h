@@ -123,7 +123,8 @@ struct VarDeclStmt {
     std::string fnRetTypeName;
     std::vector<std::string> fnParamTypeNames;
     int varId = -1;
-    int arraySize = 0;         // >0: T name[N] 数组局部
+    int arraySize = 0;         // >0: T name[N] 数组局部（二维时 = N*M 总数）
+    int arrayDim2 = 0;         // >0: 二维数组的行宽 M（name[N][M]）
     // 结构体初始化 {a, b, ...}
     std::vector<ExprPtr> fieldInits;
 };

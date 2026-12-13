@@ -1,0 +1,42 @@
+// t31: 二维数组矩阵乘法 + 冒泡排序 + 素数筛（真实 C 程序）
+// 标准 C：二维数组矩阵乘法 + 冒泡排序 + 素数筛
+#include <stdio.h>
+
+int main(void) {
+    int A[3][3];
+    int B[3][3];
+    int C[3][3];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            A[i][j] = i + j;
+            B[i][j] = i * j;
+        }
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            int s = 0;
+            for (int k = 0; k < 3; k++) s += A[i][k] * B[k][j];
+            C[i][j] = s;
+        }
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) printf("%d ", C[i][j]);
+        printf("\n");
+    }
+    int a[6];
+    a[0] = 5; a[1] = 2; a[2] = 9; a[3] = 1; a[4] = 6; a[5] = 3;
+    for (int i = 0; i < 6; i++)
+        for (int j = 0; j < 5 - i; j++)
+            if (a[j] > a[j + 1]) { int t = a[j]; a[j] = a[j + 1]; a[j + 1] = t; }
+    for (int i = 0; i < 6; i++) printf("%d ", a[i]);
+    printf("\n");
+    int n = 30;
+    int sieve[31];
+    for (int i = 0; i <= n; i++) sieve[i] = 1;
+    sieve[0] = 0; sieve[1] = 0;
+    for (int i = 2; i * i <= n; i++)
+        if (sieve[i])
+            for (int j = i * i; j <= n; j += i) sieve[j] = 0;
+    int cnt = 0;
+    for (int i = 0; i <= n; i++) if (sieve[i]) cnt++;
+    printf("%d\n", cnt);
+    return 0;
+}
