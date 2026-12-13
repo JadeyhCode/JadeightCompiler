@@ -1,0 +1,13 @@
+// t36: 匿名 union/struct 字段（C11 风格）
+typedef struct {
+    int kind;
+    union { int i; double d; } u;
+} V;
+
+void main() {
+    V v;
+    v.kind = 1;
+    v.u.i = 42;
+    print(v.kind);
+    print(v.u.i);
+}

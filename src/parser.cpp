@@ -82,6 +82,27 @@ bool Parser::parseTypeName(std::string& out, Type*& resolved) {
 
 bool Parser::parseFieldList(std::vector<Field>& out) {
     while (!at(Tok::RBrace) && !at(Tok::End)) {
+        // 匿名 union/struct 字段：union { ... } name; / struct { ... } name;
+        if (at(Tok::Ident) && (peek().text == "union" || peek().text == "struct") && at(Tok::LBrace, 1)) {
+            const bool isUn = peek().text == "union";
+            next();   // union/struct
+            auto nd = std::make_unique<Decl>(DeclKind::Struct, peek().loc);
+            nd->isUnion = isUn;
+            const std::string synthName = "__anonfield_" + std::to_string(anonFieldN_++);
+            nd->name = synthName;
+            if (!expect(Tok::LBrace, "'{'")) return false;
+            if (!parseFieldList(nd->fields)) return false;
+            if (!expect(Tok::RBrace, "'}'")) return false;
+            typeNames_.insert(nd->name);
+            pendingDecls_.push_back(std::move(nd));
+            if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected field name"); ok_ = false; return false; }
+            Field f;
+            f.typeName = synthName;
+            f.name = next().text;
+            while (accept(Tok::Semicolon)) {}
+            out.push_back(f);
+            continue;
+        }
         std::string tn; Type* t = nullptr;
         if (!parseTypeName(tn, t)) {
             Diag::error(peek().loc, "expected field type");

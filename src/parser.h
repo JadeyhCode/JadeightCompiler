@@ -84,6 +84,7 @@ private:
     bool pendingUnroll_ = false;
     std::vector<StmtPtr> pendingStmts_;   // 多声明符展开产生的额外语句（由 parseBlock 吸收）
     std::vector<DeclPtr> pendingDecls_;    // 全局多声明符产生的额外声明（由 parseProgram 吸收）
+    int anonFieldN_ = 0;                   // 匿名 union/struct 字段的合成类型计数
     int pendingUnrollFactor_ = 0;
 
     // 已声明的类型名（struct/protocol/component）——用于 (T)expr 转型前瞻消歧，
