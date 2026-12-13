@@ -21,6 +21,8 @@ struct VarSlot {
     bool isFnPtr = false;    // 函数指针变量
     int fnRetBytes = 0;
     int fnArgBytes = 0;
+    std::vector<Type*> fnParamTypes;
+    Type* fnRetType = nullptr;
     Type* type = nullptr;
     std::string name;
 };
@@ -78,6 +80,13 @@ struct ResolvedCall {
     bool isDynamicDispatch = false;
     int witnessMethodIndex = -1;
     std::string protoName;
+    // 函数指针间接调用
+    bool isIndirect = false;
+    int fnPtrSlot = 0;                 // 函数指针变量在帧内的偏移
+    int indRetBytes = 0;
+    int indArgBytes = 0;
+    std::vector<Type*> indParamTypes;
+    Type* indRetType = nullptr;
 };
 
 class Sema {

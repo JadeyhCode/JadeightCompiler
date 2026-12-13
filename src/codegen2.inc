@@ -890,6 +890,51 @@ void CodeGen::callHelper(const std::string& name, int argWidth, FuncInstance* in
     if (h->retBytes > 0) pushReg(0, h->retBytes);
 }
 
+void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
+    ResolvedCall* rc = e->resolved;
+    // 参数求值到 R4+i
+    for (size_t i = 0; i < e->args.size(); ++i) {
+        emitExpr(e->args[i].get(), inst);
+        Type* pt = (i < rc->indParamTypes.size()) ? rc->indParamTypes[i] : e->args[i]->type;
+        if (pt) coerceOnStack(e->args[i]->type, pt, inst);
+        int w = pt ? (pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt))) : 8;
+        if (w <= 0) w = 8;
+        popReg(4 + static_cast<int>(i), w);
+    }
+    // 目标地址（函数指针变量；按 varId 查当前帧偏移）
+    {
+        auto it = inst->slots.find(rc->fnPtrSlot);
+        if (it == inst->slots.end()) { Diag::error(e->loc, "internal: function pointer slot not found"); pushConst(8, 0); return; }
+        loadSlot(3, 8, it->second.offset);
+    }
+    ins(OP_SCOPE_PUSH, "", "call *");
+    if (rc->indRetBytes > 0) {
+        ins(OP_STACK_ALLOC, std::to_string(rc->indRetBytes), "ret area");
+        em_.pushD(rc->indRetBytes);
+    }
+    for (size_t i = 0; i < e->args.size(); ++i) {
+        Type* pt = (i < rc->indParamTypes.size()) ? rc->indParamTypes[i] : e->args[i]->type;
+        int w = pt ? (pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt))) : 8;
+        if (w <= 0) w = 8;
+        pushReg(4 + static_cast<int>(i), w);
+    }
+    const int frameAbove = rc->indRetBytes + rc->indArgBytes;
+    if (frameAbove) { ins(OP_STACK_MOVE, std::to_string(frameAbove), "frame base"); em_.popD(frameAbove); }
+    ins(OP_CALL_IND, std::to_string(3) + ", " + std::to_string(rc->indRetBytes) + ", 0", "call *");
+    if (rc->indRetBytes > 0) {
+        Type* rt = rc->indRetType;
+        if (rt && !rt->isStruct() && rt->kind != TypeKind::Exist) {
+            int w = typeWidth(rt);
+            if (w <= 0) w = 8;
+            loadSlot(0, w, 0);
+            pushReg(0, w);
+        } else {
+            loadSlot(0, 8, 0);
+            pushReg(0, 8);
+        }
+    }
+}
+
 void CodeGen::emitStaticCall(FuncInstance* callee, std::vector<ExprPtr>& args, FuncInstance* inst) {
     int idx = instanceIndex(callee);
     if (args.size() > 8) {
@@ -1204,6 +1249,7 @@ void CodeGen::emitExternCall(Expr* e, FuncInstance* inst) {
 
 void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
     ResolvedCall* rc = e->resolved;
+    if (rc && rc->isIndirect) { emitIndirectCall(e, inst); return; }
     const std::string& name = e->callee;
     // ECS 无模板调用
     if (name == "spawn" || name == "despawn" || name == "alive" || name == "entity_count") {

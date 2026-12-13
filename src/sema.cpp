@@ -987,9 +987,14 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                 t = Type::makePtr(Type::make(TypeKind::Void));   // 值语义上是 8 字节指针
                 vs.type = t;
                 vd->type = t;
-                vs.fnRetBytes = sizeOf(resolveType(vd->fnRetTypeName, &inst->typeEnv));
+                vs.fnRetType = resolveType(vd->fnRetTypeName, &inst->typeEnv);
+                vs.fnRetBytes = sizeOf(vs.fnRetType);
                 int ab = 0;
-                for (auto& ptn : vd->fnParamTypeNames) ab += sizeOf(resolveType(ptn, &inst->typeEnv));
+                for (auto& ptn : vd->fnParamTypeNames) {
+                    Type* pt = resolveType(ptn, &inst->typeEnv);
+                    vs.fnParamTypes.push_back(pt);
+                    ab += sizeOf(pt);
+                }
                 vs.fnArgBytes = ab;
             }
             vs.isArray = vd->arraySize > 0;
@@ -1549,6 +1554,34 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
 // ==================== 调用解析 ====================
 Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
     const std::string& name = e->callee;
+    // 函数指针变量：间接调用
+    {
+        VarSlot* fv = findVar(inst, name);
+        if (fv && fv->isFnPtr) {
+            if (e->args.size() != fv->fnParamTypes.size()) {
+                Diag::error(e->loc, "wrong number of arguments through function pointer '" + name + "'");
+                return Type::err();
+            }
+            for (size_t i = 0; i < e->args.size(); ++i) {
+                Type* at = checkExpr(e->args[i].get(), inst);
+                if (i < fv->fnParamTypes.size() && !checkAssignable(fv->fnParamTypes[i], at, e->loc)) {
+                    Diag::error(e->loc, "argument " + std::to_string(i) + " type mismatch for function pointer '" + name + "'");
+                }
+            }
+            e->resolved = new ResolvedCall;
+            e->resolved->isIndirect = true;
+            {
+                int vid = -1;
+                for (auto& [id, vs] : inst->slots) if (&vs == fv) { vid = id; break; }
+                e->resolved->fnPtrSlot = vid;   // 变量 id（偏移在帧布局后才确定）
+            }
+            e->resolved->indRetBytes = fv->fnRetBytes;
+            e->resolved->indArgBytes = fv->fnArgBytes;
+            e->resolved->indParamTypes = fv->fnParamTypes;
+            e->resolved->indRetType = fv->fnRetType;
+            return fv->fnRetType ? fv->fnRetType : Type::make(TypeKind::Void);
+        }
+    }
     // 内建
     Type* b = checkBuiltin(e, inst, name);
     if (b) return b;
