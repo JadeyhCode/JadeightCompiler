@@ -97,6 +97,7 @@ private:
     std::set<uint32_t> targets_;              // 需要打标签的偏移
     long frameBytes_ = 0;
     std::map<long, std::string> slotPtr_;    // 帧偏移 → 独立 alloca（可被 LLVM 提升为寄存器）
+    std::map<long, int> slotWidth_;          // 槽的访问宽度（字节；混用则为 0）
     std::set<long> bannedSlots_;
     uint16_t curFn_ = 0;
 
@@ -316,6 +317,7 @@ private:
     // 交给 LLVM 的 mem2reg/SROA 提升成寄存器（AOT 之前整块 [maxSp x i8] 提不动）
     void planSlots(uint16_t fi) {
         slotPtr_.clear();
+        slotWidth_.clear();
         bannedSlots_.clear();
         const ModuleFunc& f = img_.funcs[fi];
         const uint32_t hdr = f.argSize + f.retSize;
@@ -351,8 +353,11 @@ private:
             at += len;
         }
         // 2) 候选：sb==0 的 LOAD/STORE + 每条指令的表达式栈偏移（sp 是静态的）
-        auto add = [&](long off) {
+        auto add = [&](long off, int w = 0) {
             if (off < static_cast<long>(hdr) || bannedSlots_.count(off)) return;
+            auto it = slotWidth_.find(off);
+            if (it == slotWidth_.end()) slotWidth_[off] = w;
+            else if (it->second != w) it->second = 0;
             slotPtr_[off] = "%slot" + std::to_string(off);
         };
         for (auto& kv : state_) {
@@ -361,31 +366,43 @@ private:
             const uint8_t op = q[0];
             const long sp = static_cast<long>(kv.second.sp);
             auto wOf = [&](int i) { return static_cast<long>(tdBytes(q[i])); };
+            // 函数帧的起始偏移（STACK_ALLOC 的字节数）：其下的栈访问来自初始化阶段，
+            // 与局部槽共用同一段「数字地址」但在时间上不重叠，留在 %frame 里更安全。
+            long localBytes = 0;
+            for (auto& kv2 : state_) {
+                const uint8_t* q2 = img_.code.data() + kv2.first;
+                if (q2[0] == OP_STACK_ALLOC) {
+                    localBytes = static_cast<long>(uint64_t(rdLE32(q2 + 1)) | (uint64_t(rdLE32(q2 + 5)) << 32));
+                    break;
+                }
+            }
             if (op == OP_LOAD || op == OP_STORE) {
                 const long sb = kv.second.scopes.empty() ? 0 : kv.second.scopes.back();
-                if (q[3] == 0 && sb == 0) add(rdLE32(q + 4));
-                if (q[3] == 0) { add(sp); }              // 压/弹也走同一地址
+                if (q[3] == 0 && sb == 0) add(rdLE32(q + 4), tdBytes(q[1]));
+                if (q[3] == 0 && sp >= localBytes) { add(sp, 0); }   // 帧分配之后的表达式栈
                 continue;
             }
             switch (op) {
-                case OP_PUSH_REG: case OP_PUSH_IMM: add(sp); break;
-                case OP_POP_REG: add(sp - wOf(1)); break;
+                case OP_PUSH_REG: case OP_PUSH_IMM: if (sp >= localBytes) add(sp, wOf(1)); break;
+                case OP_POP_REG: if (sp >= localBytes) add(sp - wOf(1), wOf(1)); break;
                 case OP_ADD: case OP_SUB: case OP_MUL: case OP_AND: case OP_OR: case OP_XOR:
                 case OP_SHL: case OP_SHR: {
                     const long w = wOf(1);
-                    add(sp - w); add(sp - 2 * w);
+                    if (sp >= localBytes) { add(sp - w, static_cast<int>(w)); add(sp - 2 * w, static_cast<int>(w)); }
                     break;
                 }
                 case OP_CMP: {
                     const long w = wOf(2);
-                    add(sp - w); add(sp - 2 * w);
+                    if (sp >= localBytes) { add(sp - w, static_cast<int>(w)); add(sp - 2 * w, 1); }
                     break;
                 }
-                case OP_NEG: case OP_NOT: case OP_CVT: case OP_COUT: add(sp - wOf(1)); break;
-                case OP_GET_ADDRS: add(sp); add(sp + 8); add(sp + 16); add(sp + 24); break;
-                case OP_GET_SYSTEM: add(sp); break;
-                case OP_LEA: add(sp); break;
-                case OP_BRANCH: add(sp - 1); break;
+                case OP_NEG: case OP_NOT: case OP_CVT: case OP_COUT:
+                    if (sp >= localBytes) add(sp - wOf(1), wOf(1));
+                    break;
+                case OP_GET_ADDRS: if (sp >= localBytes) { add(sp, 8); add(sp + 8, 8); add(sp + 16, 8); add(sp + 24, 8); } break;
+                case OP_GET_SYSTEM: if (sp >= localBytes) add(sp, 8); break;
+                case OP_LEA: if (sp >= localBytes) add(sp, 8); break;
+                case OP_BRANCH: if (sp >= localBytes) add(sp - 1, 1); break;
                 default: break;
             }
         }
@@ -415,8 +432,15 @@ private:
         fn_ << "define void @j8f" << fi << "(ptr %in, ptr %out) {\n";
         fn_ << "entry:\n";
         fn_ << "  %frame = alloca [" << frame << " x i8], align 1\n";
-        for (auto& kv : slotPtr_)
-            fn_ << "  " << kv.second << " = alloca i64, align 8\n";
+        for (auto& kv : slotPtr_) {
+            const int w = slotWidth_.count(kv.first) ? slotWidth_[kv.first] : 0;
+            if (w > 0) {
+                const char* ty = (w == 1) ? "i8" : (w == 2) ? "i16" : (w == 4) ? "i32" : "i64";
+                fn_ << "  " << kv.second << " = alloca " << ty << ", align " << w << "\n";
+            } else {
+                fn_ << "  " << kv.second << " = alloca i64, align 8\n";
+            }
+        }
         // 寄存器在 VM 里是**线程级**的（跨调用保留）：AOT 也用全局数组建模，
         // 否则被调函数看不到调用者的 R9–R13（字符串字面量靠 R12=bcBase）。
         fn_ << "  %regbase = getelementptr [16 x i64], ptr @j8_regs, i64 0\n";

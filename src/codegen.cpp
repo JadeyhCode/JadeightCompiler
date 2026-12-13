@@ -496,6 +496,10 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
     if (inst->isMain) {
         ins(OP_STACK_INIT, std::to_string(stackSize_) + " " + std::to_string(scopeSize_),
             "main: stack/scope init");
+        // 先把本帧预留出来：初始化阶段的压栈（GET_ADDRS/world 循环）就落在局部槽之上，
+        // 不会与局部槽共用同一段地址（否则 AOT 里 u64 压栈与 u32 局部槽会混宽）。
+        ins(OP_STACK_ALLOC, std::to_string(inst->retBytes + inst->paramBytes + inst->localBytes),
+            "frame: ret+params+locals");
         ins(OP_GET_ADDRS);
         insT(OP_POP_REG, kRegPop(VmNum::U64), "R11", "mgr");
         insT(OP_POP_REG, kRegPop(VmNum::U64), "R10", "ds");
@@ -538,8 +542,10 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
     }
     // v3：CALL 把被调函数的帧基址设在「调用者 CALL 时的 sp」上，所以入口 sp = 帧基址 X。
     // 一帧要盖住 [ret 区][参数][本地]，总长 = retBytes + paramBytes + localBytes。
-    ins(OP_STACK_ALLOC, std::to_string(inst->retBytes + inst->paramBytes + inst->localBytes),
-        "frame: ret+params+locals");
+    if (!inst->isMain) {
+        ins(OP_STACK_ALLOC, std::to_string(inst->retBytes + inst->paramBytes + inst->localBytes),
+            "frame: ret+params+locals");
+    }
 }
 
 void CodeGen::emitReturn(FuncInstance* inst) {
