@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <setjmp.h>
 
 void j8_print(int td, unsigned long long v) {
     switch (td) {
@@ -97,4 +98,31 @@ void j8_run(int n, void* fn) {
         if (pthread_create(&th[i], 0, j8_worker, (void*)(long)i) == 0) ++m;
         else break;
     for (int i = 0; i < m; ++i) pthread_join(th[i], 0);
+}
+
+/* ---------------- try/catch（setjmp/longjmp，形态与 VM 的 handler 栈一致） ---------------- */
+#define J8_MAX_HANDLERS 64
+static _Thread_local jmp_buf j8_hbuf[J8_MAX_HANDLERS];
+static _Thread_local int j8_hn = 0;
+
+void* j8_try_push(void) {
+    if (j8_hn >= J8_MAX_HANDLERS) {
+        fprintf(stderr, "j8rt: try 嵌套超过 %d 层\n", J8_MAX_HANDLERS);
+        abort();
+    }
+    return (void*)&j8_hbuf[j8_hn++];
+}
+
+void j8_try_end(void) {
+    if (j8_hn > 0) --j8_hn;
+}
+
+/* 抛出：弹掉最内层处理器并跳回它的 _setjmp；无处理器 = 未捕获错误（与 VM 一致） */
+void j8_throw(const char* msg) {
+    if (j8_hn <= 0) {
+        fprintf(stderr, "jadeight: uncaught error: %s\n", (msg && *msg) ? msg : "unknown error");
+        exit(3);
+    }
+    --j8_hn;
+    _longjmp(j8_hbuf[j8_hn], 1);
 }

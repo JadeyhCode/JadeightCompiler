@@ -76,6 +76,15 @@ public:
             std::fprintf(stderr, "\n");
         }
         if (img_.funcs.empty()) { err = "模块没有函数"; return false; }
+        for (auto& ff : img_.funcs) {
+            for (uint32_t at = ff.offset; at < ff.offset + ff.size;) {
+                const uint8_t* q = img_.code.data() + at;
+                const uint32_t ln = instrLen(q);
+                if (q[0] == OP_TRY_BEGIN) hasTry_ = true;
+                if (ln == 0) break;
+                at += ln;
+            }
+        }
         if (img_.entryFunc >= img_.funcs.size()) { err = "entryFunc 越界"; return false; }
         planRegAbi();
         planLiveIn();
@@ -205,6 +214,8 @@ private:
     std::set<int> regDecls_;                 // 本函数体引用到的寄存器（要发 alloca）
     std::set<int> regAbi_;                   // 标量签名函数：寄存器传参 ABI（i64 @j8rN(i64)）
     std::set<int> addrTaken_;
+    bool hasTry_ = false;                    // 模块含 TRY_BEGIN（整数除零需要抛异常）
+    int div0N_ = 0;
     int threads_ = 0;                        // AOT SPMD 线程数（0=运行时读 J8_THREADS，默认 1）                // 被 FUNC_ADDR 取址（必须帧 ABI 以便间接派发）
     std::map<int, std::set<int>> liveIn_;    // 函数 → 进入时可能需要读的 VM 寄存器
     bool curRa_ = false;                     // 当前函数是否走寄存器 ABI
@@ -335,6 +346,10 @@ private:
         ir_ << "@j8_thread = thread_local global [4096 x i8] zeroinitializer\n";   // Thread 替身：静态区在偏移 192
         ir_ << "@j8_escape = thread_local global i64 0\n";                         // 帧地址逃逸点（阻止 DSE 消除帧内存储）
         ir_ << "declare void @j8_run(i32, ptr)\n";                  // SPMD 启动：N 个线程各跑入口函数
+        ir_ << "declare ptr @j8_try_push()\n";
+        ir_ << "declare void @j8_try_end()\n";
+        ir_ << "declare void @j8_throw(ptr)\n";
+        ir_ << "declare i32 @_setjmp(ptr)\n";
         ir_ << "@j8_code = private constant [" << img_.code.size() << " x i8] c\""
             << hexEscape(img_.code) << "\"\n\n";
     }
@@ -437,6 +452,18 @@ private:
                 term = true;
             } else if (op == OP_RET || op == OP_HALT || op == OP_TRAP) {
                 term = true;
+            } else if (op == OP_TRY_BEGIN) {
+                const uint32_t t = f.offset + rdLE32(p + 1);
+                targets_.insert(t);
+                targets_.insert(next);
+                if (!pushState(t, s)) return false;     // 展开点：sp/作用域回到 TRY_BEGIN 时
+                if (!pushState(next, s)) return false;
+                term = true;
+            } else if (op == OP_TRY_END) {
+                if (!pushState(next, s)) return false;
+                term = true;
+            } else if (op == OP_THROW) {
+                term = true;                            // 目标已由 TRY_BEGIN 登记
             } else if (op == OP_CALL || op == OP_CALL_IND) {
                 if (!pushState(next, s)) return false;
                 term = true;
@@ -453,8 +480,7 @@ private:
                 term = true;
             } else if (op == OP_JMP_IND ||
                        op == OP_JIT_SUBMIT || op == OP_JIT_COMPILE || op == OP_CALL_NATIVE ||
-                       op == OP_DL_REG || op == OP_DL_CALL || op == OP_TRY_BEGIN || op == OP_THROW ||
-                       op == OP_TRY_END) {
+                       op == OP_DL_REG || op == OP_DL_CALL) {
                 err_ = "函数 " + std::to_string(fi) + " 偏移 " + std::to_string(off - f.offset) +
                        "：指令 " + std::string(opName(op)) + " 暂不支持 AOT（现场编译/JIT 可用）";
                 return false;
@@ -1043,6 +1069,29 @@ private:
                 prov_.erase(sloc(expOff)); provArr_.erase(sloc(expOff));
                 return false;
             }
+            case OP_TRY_BEGIN: {
+                const uint32_t rel = rdLE32(p + 1);
+                const std::string slot = tmp();
+                fn_ << "  " << slot << " = call ptr @j8_try_push()\n";
+                const std::string rv = tmp();
+                fn_ << "  " << rv << " = call i32 @_setjmp(ptr " << slot << ")\n";
+                const std::string cond = tmp();
+                fn_ << "  " << cond << " = icmp ne i32 " << rv << ", 0\n";
+                const uint32_t nextRel = at + len - img_.funcs[curFn_].offset;
+                fn_ << "  br i1 " << cond << ", label %L" << rel << ", label %L" << nextRel << "\n";
+                return true;
+            }
+            case OP_TRY_END:
+                fn_ << "  call void @j8_try_end()\n";
+                return false;
+            case OP_THROW: {
+                const uint32_t msgRel = img_.funcs[curFn_].offset + rdLE32(p + 1);
+                const std::string mp = tmp();
+                fn_ << "  " << mp << " = getelementptr i8, ptr @j8_code, i64 " << msgRel << "\n";
+                fn_ << "  call void @j8_throw(ptr " << mp << ")\n";
+                fn_ << "  unreachable\n";
+                return true;
+            }
             case OP_STACK_INIT: case OP_STACK_ALLOC: case OP_STACK_MOVE:
             case OP_SCOPE_PUSH: case OP_SCOPE_POP:
                 return false;
@@ -1287,6 +1336,16 @@ private:
                             << a << ", " << m << "\n";
                         pushTyped(sp - 2 * w, td, r);
                         return false;
+                    }
+                    if ((op == OP_DIV || op == OP_REM) && hasTry_) {
+                        // VM 语义：整数除/模 0 抛异常；无 try 时不插检查以免拖慢热循环
+                        const std::string z = tmp();
+                        fn_ << "  " << z << " = icmp eq " << irTy(td) << " " << b << ", 0\n";
+                        const std::string bad = "Ldiv0_" + std::to_string(div0N_++) + "x";
+                        const std::string ok = "Ldivok_" + std::to_string(div0N_ - 1) + "x";
+                        fn_ << "  br i1 " << z << ", label %" << bad << ", label %" << ok << "\n";
+                        fn_ << bad << ":\n  call void @j8_throw(ptr null)\n  unreachable\n";
+                        fn_ << ok << ":\n";
                     }
                     r = tmp();
                     fn_ << "  " << r << " = " << opn << " " << irTy(td) << " " << a << ", " << b << "\n";
