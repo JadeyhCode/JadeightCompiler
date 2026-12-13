@@ -16,4 +16,7 @@ u32 other() { return 9; }
 u32 other() { return OK + 41; }
 #endif
 
-void main() { print(which()); print(other()); }
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define SQ(x) ((x) * (x))
+
+void main() { print(which()); print(other()); print(MAX(3, 7)); print(SQ(5)); print(MAX(SQ(2), 1)); }

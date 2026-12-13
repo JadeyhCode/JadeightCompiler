@@ -168,20 +168,118 @@ static bool programHasStaticLocals(const Program* prog) {
 // ---- 预处理：对象式宏 #define NAME value（token 级展开，字符串/注释里不受影响）----
 static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDir) {
     std::map<std::string, std::string> macros;
+    // 函数式宏：名字 → (参数名列表, 宏体)
+    std::map<std::string, std::pair<std::vector<std::string>, std::string>> fnMacros;
     std::vector<Token> out;
     std::function<void(const std::string&, std::vector<Token>&, int)> expand = [&](const std::string& text, std::vector<Token>& dst, int depth) {
         if (depth > 32) return;
         Lexer lx(text);
         auto ts = lx.tokenize();
-        for (auto& t : ts) {
+        for (size_t i = 0; i < ts.size(); ++i) {
+            Token& t = ts[i];
             if (t.kind == Tok::End) break;
             if (t.kind == Tok::Ident) {
                 auto it = macros.find(t.text);
                 if (it != macros.end()) { expand(it->second, dst, depth + 1); continue; }
+                auto fi = fnMacros.find(t.text);
+                if (fi != fnMacros.end() && i + 1 < ts.size() && ts[i + 1].kind == Tok::LParen) {
+                    // 解析顶层实参
+                    std::vector<std::vector<Token>> args;
+                    std::vector<Token> cur;
+                    int dep = 0;
+                    size_t j = i + 2;
+                    bool ok = false;
+                    for (; j < ts.size(); ++j) {
+                        if (ts[j].kind == Tok::End) break;
+                        if (ts[j].kind == Tok::LParen) { ++dep; cur.push_back(ts[j]); continue; }
+                        if (ts[j].kind == Tok::RParen) {
+                            if (dep == 0) { args.push_back(cur); ok = true; break; }
+                            --dep; cur.push_back(ts[j]); continue;
+                        }
+                        if (ts[j].kind == Tok::Comma && dep == 0) { args.push_back(cur); cur.clear(); continue; }
+                        cur.push_back(ts[j]);
+                    }
+                    if (ok) {
+                        const auto& params = fi->second.first;
+                        Lexer blx(fi->second.second);
+                        auto bts = blx.tokenize();
+                        for (auto& bt : bts) {
+                            if (bt.kind == Tok::End) break;
+                            bool repl = false;
+                            if (bt.kind == Tok::Ident) {
+                                for (size_t pi = 0; pi < params.size(); ++pi) {
+                                    if (params[pi] == bt.text) {
+                                        if (pi < args.size()) for (auto& at : args[pi]) dst.push_back(at);
+                                        repl = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!repl) dst.push_back(bt);
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
             }
             dst.push_back(t);
         }
     };
+    // 宏展开（对象宏 + 函数宏，递归）：对任意 token 流工作
+    std::function<void(const std::vector<Token>&, std::vector<Token>&, int)> substExpand =
+        [&](const std::vector<Token>& in, std::vector<Token>& dst, int depth) {
+        if (depth > 16) return;
+        for (size_t i = 0; i < in.size(); ++i) {
+            const Token& t = in[i];
+            if (t.kind == Tok::End) break;
+            if (t.kind == Tok::Ident) {
+                auto oi = macros.find(t.text);
+                if (oi != macros.end()) { expand(oi->second, dst, depth + 1); continue; }
+                auto fi = fnMacros.find(t.text);
+                if (fi != fnMacros.end() && i + 1 < in.size() && in[i + 1].kind == Tok::LParen) {
+                    std::vector<std::vector<Token>> args;
+                    std::vector<Token> cur;
+                    int dep = 0;
+                    size_t j = i + 2;
+                    bool ok = false;
+                    for (; j < in.size(); ++j) {
+                        if (in[j].kind == Tok::End) break;
+                        if (in[j].kind == Tok::LParen) { ++dep; cur.push_back(in[j]); continue; }
+                        if (in[j].kind == Tok::RParen) {
+                            if (dep == 0) { args.push_back(cur); ok = true; break; }
+                            --dep; cur.push_back(in[j]); continue;
+                        }
+                        if (in[j].kind == Tok::Comma && dep == 0) { args.push_back(cur); cur.clear(); continue; }
+                        cur.push_back(in[j]);
+                    }
+                    if (ok) {
+                        const auto& params = fi->second.first;
+                        Lexer blx(fi->second.second);
+                        std::vector<Token> sub;
+                        for (auto& bt : blx.tokenize()) {
+                            if (bt.kind == Tok::End) break;
+                            bool repl = false;
+                            if (bt.kind == Tok::Ident) {
+                                for (size_t pi = 0; pi < params.size(); ++pi) {
+                                    if (params[pi] == bt.text) {
+                                        if (pi < args.size()) for (auto& at : args[pi]) sub.push_back(at);
+                                        repl = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!repl) sub.push_back(bt);
+                        }
+                        substExpand(sub, dst, depth + 1);
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+            dst.push_back(t);
+        }
+    };
+
     std::function<bool(std::vector<Token>&, int)> processTokens = [&](std::vector<Token>& ts, int depth) -> bool {
     // 条件编译栈：(活跃, 已见 else)
     std::vector<std::pair<bool, bool>> condStack;
@@ -189,7 +287,8 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
         for (auto& c : condStack) if (!c.first) return false;
         return true;
     };
-    for (auto& t : ts) {
+    for (size_t ti = 0; ti < ts.size(); ++ti) {
+        Token& t = ts[ti];
         if (t.kind == Tok::End) continue;   // 拼接时不能把内层的 End 带进来
         if (t.kind != Tok::Pragma && !activeNow()) continue;   // 非活跃分支的代码跳过
         if (t.kind == Tok::Pragma) {
@@ -243,6 +342,19 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                 if (q == std::string::npos) continue;
                 size_t e = txt.find_first_of(" \t(", q);
                 const std::string name = txt.substr(q, e == std::string::npos ? std::string::npos : e - q);
+                if (e != std::string::npos && txt[e] == '(') {
+                    // 函数式宏：#define F(a,b) body
+                    const size_t rp = txt.find(')', e);
+                    if (rp != std::string::npos) {
+                        std::vector<std::string> params;
+                        Lexer plx(txt.substr(e + 1, rp - e - 1));
+                        for (auto& pt : plx.tokenize()) {
+                            if (pt.kind == Tok::Ident) params.push_back(pt.text);
+                        }
+                        fnMacros[name] = {params, txt.substr(rp + 1)};
+                        continue;
+                    }
+                }
                 std::string val = (e == std::string::npos) ? "1" : txt.substr(e);
                 size_t v = val.find_first_not_of(" \t");
                 val = (v == std::string::npos) ? "1" : val.substr(v);
@@ -343,8 +455,28 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
             continue;
         }
         if (t.kind == Tok::Ident) {
-            auto it = macros.find(t.text);
-            if (it != macros.end()) { expand(it->second, out, 0); continue; }
+            substExpand(std::vector<Token>{t}, out, 0);
+            // 函数宏：若下一个 token 是 '('，把实参一起交给 substExpand
+            auto fi = fnMacros.find(t.text);
+            if (fi != fnMacros.end() && ti + 1 < ts.size() && ts[ti + 1].kind == Tok::LParen) {
+                std::vector<Token> seg{t};
+                int dep = 0;
+                size_t j = ti + 1;
+                size_t stop = ti;
+                for (; j < ts.size(); ++j) {
+                    seg.push_back(ts[j]);
+                    if (ts[j].kind == Tok::LParen) { ++dep; }
+                    else if (ts[j].kind == Tok::RParen) { --dep; if (dep == 0) { stop = j; break; } }
+                }
+                out.resize(out.size() - 1);   // 撤掉上面单独展开的 ident
+                substExpand(seg, out, 0);
+                ti = stop;
+                continue;
+            }
+            // 对象宏已经展开；普通标识符 substExpand 会原样输出
+            out.resize(out.size() - 1);
+            out.push_back(t);
+            continue;
         }
         out.push_back(t);
     }
