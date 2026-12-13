@@ -1168,6 +1168,7 @@ ExprPtr Parser::parsePrimary() {
             next();
             auto e = std::make_unique<Expr>(ExprKind::StrLit, t.loc);
             e->strVal = t.text;
+            while (at(Tok::Str)) e->strVal += next().text;   // C：相邻字面量拼接
             return e;
         }
         case Tok::Char: {

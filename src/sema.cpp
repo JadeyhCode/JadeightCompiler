@@ -1666,6 +1666,16 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
             if (!e->name.empty()) {
                 w = sizeOf(resolveType(e->name, &inst->typeEnv));
             } else {
+                // sizeof(数组变量)：按数组总字节数（C 语义），而不是指针宽度
+                Expr* in = e->lhs.get();
+                if (in && in->kind == ExprKind::VarRef) {
+                    VarSlot* vs = findVar(inst, in->name);
+                    if (vs && vs->isArray && vs->width > 0) {
+                        e->intVal = static_cast<uint64_t>(vs->width);
+                        e->type = Type::make(TypeKind::U32);
+                        break;
+                    }
+                }
                 Type* t = checkExpr(e->lhs.get(), inst);
                 w = sizeOf(t);
             }
