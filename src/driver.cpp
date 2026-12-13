@@ -551,7 +551,16 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                              "extern int strcmp(ptr a, ptr b);\n"
                              "extern int strncmp(ptr a, ptr b, u64 n);\n"
                              "extern int memcmp(ptr a, ptr b, u64 n);\n"
-                             "extern ptr strcpy(ptr d, ptr s);\n"},
+                             "extern ptr strcpy(ptr d, ptr s);\n"
+                             "extern ptr strncpy(ptr d, ptr s, u64 n);\n"
+                             "extern ptr strcat(ptr d, ptr s);\n"
+                             "extern ptr strchr(ptr s, int c);\n"
+                             "extern ptr strstr(ptr h, ptr n);\n"
+                             "extern int toupper(int c);\n"
+                             "extern int tolower(int c);\n"
+                             "extern int isalpha(int c);\n"
+                             "extern int isdigit(int c);\n"
+                             "extern int isspace(int c);\n"},
                             {"stdio.h",
                              "extern int puts(ptr s);\n"
                              "extern int putchar(int c);\n"

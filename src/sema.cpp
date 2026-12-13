@@ -711,6 +711,15 @@ void Sema::buildTables() {
     if (!functions.count("labs")) addAutoExtern("labs", "i64", {"i64"});
     if (!functions.count("atoi")) addAutoExtern("atoi", "i32", {"ptr"});
     if (!functions.count("puts")) addAutoExtern("puts", "i32", {"ptr"});
+    if (!functions.count("strncpy")) addAutoExtern("strncpy", "ptr", {"ptr", "ptr", "u64"});
+    if (!functions.count("strcat")) addAutoExtern("strcat", "ptr", {"ptr", "ptr"});
+    if (!functions.count("strchr")) addAutoExtern("strchr", "ptr", {"ptr", "i32"});
+    if (!functions.count("strstr")) addAutoExtern("strstr", "ptr", {"ptr", "ptr"});
+    if (!functions.count("toupper")) addAutoExtern("toupper", "i32", {"i32"});
+    if (!functions.count("tolower")) addAutoExtern("tolower", "i32", {"i32"});
+    if (!functions.count("isalpha")) addAutoExtern("isalpha", "i32", {"i32"});
+    if (!functions.count("isdigit")) addAutoExtern("isdigit", "i32", {"i32"});
+    if (!functions.count("isspace")) addAutoExtern("isspace", "i32", {"i32"});
     if (!functions.count("dlopen")) addAutoExtern("dlopen", "ptr", {"ptr", "i32"});
     if (!functions.count("dlsym")) addAutoExtern("dlsym", "ptr", {"ptr", "ptr"});
     // 宿主 extern（j8run 内置，非 libc）：多线程 SPMD 支持 —— tid() 当前线程号、
