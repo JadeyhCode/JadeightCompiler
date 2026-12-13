@@ -98,6 +98,7 @@ private:
     long frameBytes_ = 0;
     std::map<long, std::string> slotPtr_;    // 帧偏移 → 独立 alloca（可被 LLVM 提升为寄存器）
     std::map<long, int> slotWidth_;          // 槽的访问宽度（字节；混用则为 0）
+    std::set<int> usedRegs_;                 // 本函数实际用到的 VM 寄存器（裁剪 CALL/RET 同步）
     std::set<long> bannedSlots_;
     uint16_t curFn_ = 0;
 
@@ -428,6 +429,21 @@ private:
         fn_.str("");
         gepN_ = 0;
         tmpN_ = 0;
+        // 本函数用到的 VM 寄存器（R9-R13 是运行时寄存器：bcBase/mgr/stack 等，总要同步）
+        usedRegs_.clear();
+        for (int r : {9, 10, 11, 12, 13}) usedRegs_.insert(r);
+        for (uint32_t a2 = f.offset; a2 < f.offset + f.size;) {
+            const uint8_t* q = img_.code.data() + a2;
+            switch (q[0]) {
+                case OP_MOV: usedRegs_.insert(q[1] & 0x0F); usedRegs_.insert(q[2] & 0x0F); break;
+                case OP_MOVI: case OP_LOAD: case OP_STORE: case OP_PUSH_REG: case OP_POP_REG:
+                    usedRegs_.insert(q[2] & 0x0F); break;
+                default: break;
+            }
+            const auto it2 = offToLen_.find(a2);
+            if (it2 == offToLen_.end()) break;
+            a2 += it2->second;
+        }
         const long frame = frameSize();
         fn_ << "define void @j8f" << fi << "(ptr %in, ptr %out) {\n";
         fn_ << "entry:\n";
@@ -444,10 +460,10 @@ private:
         // 寄存器在 VM 里是**线程级**的（跨调用保留）：AOT 也用全局数组建模，
         // 否则被调函数看不到调用者的 R9–R13（字符串字面量靠 R12=bcBase）。
         fn_ << "  %regbase = getelementptr [16 x i64], ptr @j8_regs, i64 0\n";
-        for (int r = 0; r < 16; ++r)
+        for (int r : usedRegs_)
             fn_ << "  %gr" << r << " = getelementptr i64, ptr %regbase, i64 " << r << "\n";
         // 函数内寄存器 = 本地 alloca（mem2reg 提升成 SSA）；只有 CALL/RET 与全局文件同步
-        for (int r = 0; r < 16; ++r) {
+        for (int r : usedRegs_) {
             fn_ << "  %reg" << r << " = alloca i64, align 8\n";
             fn_ << "  %gin" << r << " = load i64, ptr %gr" << r << ", align 1\n";
             fn_ << "  store i64 %gin" << r << ", ptr %reg" << r << ", align 1\n";
@@ -541,14 +557,14 @@ private:
                 const std::string out = gep(sp + static_cast<long>(retOff));
                 (void)argOff;
                 // 调用前把本地寄存器写回全局（被调函数要看到 R9/R12 等），调用后按 caller-saved 重新装载
-                for (int r = 0; r < 16; ++r) {
+                for (int r : usedRegs_) {
                     const std::string v = tmp();
                     fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
                     fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
                 }
                 fn_ << "  call void @j8f" << idx << "(ptr " << in << ", ptr " << out << ")\n";
                 syncWindow(false);
-                for (int r = 0; r < 16; ++r) {
+                for (int r : usedRegs_) {
                     const std::string v = tmp();
                     fn_ << "  " << v << " = load i64, ptr %gr" << r << ", align 1\n";
                     fn_ << "  store i64 " << v << ", ptr %reg" << r << ", align 1\n";
@@ -556,7 +572,7 @@ private:
                 return false;
             }
             case OP_RET: {
-                for (int r = 0; r < 16; ++r) {
+                for (int r : usedRegs_) {
                     const std::string v = tmp();
                     fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
                     fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
