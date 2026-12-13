@@ -1,0 +1,45 @@
+// t32: 汉诺塔 + 阿克曼 + 结构体数组排序（真实 C 程序）
+// 标准 C：汉诺塔、阿克曼、结构体数组排序
+#include <stdio.h>
+
+static int hanoi_moves = 0;
+
+static void hanoi(int n, int a, int b, int c) {
+    if (n == 0) return;
+    hanoi(n - 1, a, c, b);
+    hanoi_moves++;
+    hanoi(n - 1, c, b, a);
+}
+
+static int ackermann(int m, int n) {
+    if (m == 0) return n + 1;
+    if (n == 0) return ackermann(m - 1, 1);
+    return ackermann(m - 1, ackermann(m, n - 1));
+}
+
+typedef struct Student {
+    char name[8];
+    int score;
+} Student;
+
+static void sort_by_score(Student* s, int n) {
+    for (int i = 0; i < n; i++)
+        for (int j = 0; j < n - 1 - i; j++)
+            if (s[j].score < s[j + 1].score) {
+                Student t = s[j];
+                s[j] = s[j + 1];
+                s[j + 1] = t;
+            }
+}
+
+int main(void) {
+    hanoi(6, 1, 2, 3);
+    printf("%d\n", hanoi_moves);
+    printf("%d\n", ackermann(2, 3));
+    Student cls[4];
+    cls[0].score = 88; cls[1].score = 95; cls[2].score = 72; cls[3].score = 90;
+    sort_by_score(cls, 4);
+    for (int i = 0; i < 4; i++) printf("%d ", cls[i].score);
+    printf("\n");
+    return 0;
+}
