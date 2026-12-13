@@ -237,8 +237,16 @@ int main(int argc, char* argv[]) {
             if (verbose) std::cerr << "j8c: " << cmd << "\n";
             return std::system(cmd.c_str());
         };
+        // 先跑完整 -O3 管线：llc 自带的 -O3 不做 mem2reg/SROA，
+        // 帧槽/寄存器的 alloca 会全部留在内存里（性能差 3 倍）。
+        const std::string optPath = output + ".opt.ll";
         const std::string llc = "llc-14";
-        if (run(llc + " -opaque-pointers -relocation-model=pic -O3 -filetype=obj '" + llPath + "' -o '" + objPath + "'") != 0) {
+        // 默认只跑 llc（IR 里还有未初始化读等 UB，满管线 -O3 会暴露出来）；
+        // J8C_AOT_OPT=1 可打开完整 opt -O3（性能到 C 级，但目前会在部分用例上崩）。
+        const bool wantOpt = std::getenv("J8C_AOT_OPT") != nullptr;
+        const bool optOk = wantOpt && run("opt-14 -opaque-pointers -O3 '" + llPath + "' -o '" + optPath + "'") == 0;
+        const std::string inIr = optOk ? optPath : llPath;
+        if (run(llc + " -opaque-pointers -relocation-model=pic -O3 -filetype=obj '" + inIr + "' -o '" + objPath + "'") != 0) {
             std::cerr << "j8c: llc-14 失败（需要 llvm-14；IR 保留在 " << llPath << "）\n";
             return 1;
         }
@@ -249,6 +257,7 @@ int main(int argc, char* argv[]) {
         }
         if (verbose) std::cerr << "j8c: AOT 产物 " << output << "（IR: " << llPath << "）\n";
         std::remove(objPath.c_str());
+        if (optOk) std::remove(optPath.c_str());
         return 0;
     }
 

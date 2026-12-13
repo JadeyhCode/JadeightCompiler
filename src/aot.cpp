@@ -171,6 +171,7 @@ private:
         ir_ << "; AOT 产物 —— j8c 从 v3 字节码翻译到 LLVM IR，由 llc -O3 生成本地代码\n";
         ir_ << "target triple = \"x86_64-pc-linux-gnu\"\n\n";
         ir_ << "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n";
+    ir_ << "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n";
         ir_ << "declare void @j8_print(i32, i64)\n";
         ir_ << "declare ptr @j8_alloc(i64)\n";
         ir_ << "declare void @j8_free(ptr)\n";
@@ -317,43 +318,87 @@ private:
         bannedSlots_.clear();
         const ModuleFunc& f = img_.funcs[fi];
         const uint32_t hdr = f.argSize + f.retSize;
+        const long fb = frameBytes_;
+        auto banRegion = [&](long x) { for (long o = x; o < fb; ++o) bannedSlots_.insert(o); };
+        // 1) 取地址 / 指针槽 / MEMCPY / CALL 帧窗口 → 整段禁止提升
         for (uint32_t at = f.offset; at < f.offset + f.size;) {
             const uint8_t* p = img_.code.data() + at;
             const uint32_t len = instrLen(p);
-            if (p[0] == OP_LEA && p[1] == 0) bannedSlots_.insert(static_cast<long>(rdLE32(p + 2)));
-            if ((p[0] == OP_LOAD || p[0] == OP_STORE) && p[3] == 1) bannedSlots_.insert(static_cast<long>(rdLE32(p + 4)));
-            if (p[0] == OP_MEMCPY) {
-                bannedSlots_.insert(static_cast<long>(uint64_t(rdLE32(p + 2)) | (uint64_t(rdLE32(p + 6)) << 32)));
-                bannedSlots_.insert(static_cast<long>(uint64_t(rdLE32(p + 11)) | (uint64_t(rdLE32(p + 15)) << 32)));
+            switch (p[0]) {
+                case OP_LEA:
+                    if (p[1] == 0) banRegion(rdLE32(p + 2));   // 地址被取走：对象大小未知，整段留在内存
+                    break;
+                case OP_LOAD: case OP_STORE:
+                    if (p[3] == 1) bannedSlots_.insert(static_cast<long>(rdLE32(p + 4)));
+                    break;
+                case OP_MEMCPY:
+                    bannedSlots_.insert(static_cast<long>(uint64_t(rdLE32(p + 2)) | (uint64_t(rdLE32(p + 6)) << 32)));
+                    bannedSlots_.insert(static_cast<long>(uint64_t(rdLE32(p + 11)) | (uint64_t(rdLE32(p + 15)) << 32)));
+                    banRegion(rdLE32(p + 2));
+                    banRegion(rdLE32(p + 11));
+                    break;
+                case OP_CALL: {   // 调用窗口必须是真内存（%in/%out 是 gep(sp)）
+                    const long sp = static_cast<long>(state_[at].sp);
+                    const uint32_t idx = rdLE16(p + 1);
+                    const long argB = (idx < img_.funcs.size()) ? static_cast<long>(img_.funcs[idx].argSize) : 64;
+                    const long retB = (idx < img_.funcs.size()) ? static_cast<long>(img_.funcs[idx].retSize) : 64;
+                    for (long o = sp; o < sp + argB + retB + 8; ++o) bannedSlots_.insert(o);
+                    break;
+                }
+                default: break;
             }
             at += len;
         }
-        // 栈访问偏移：main 的 GET_ADDRS 会在 sp=0 压栈、之后 STACK_ALLOC 的局部槽也从 0 开始，
-        // 同一个数字偏移在不同时刻分别属于「表达式栈」和「帧槽」；提升必须避开被栈用过的偏移。
-        // 同一数字偏移的「栈槽」与「帧槽」共用同一个 alloca（ld/st 都查表），
-        // 因此不需要按时间/用途区分；只要不是取地址/指针槽/MEMCPY 就可提升。
-        // 含 LEA/MEMCPY 的函数保守起见不做提升（取地址/整块拷贝会让「槽」与「内存」两种视图分叉）
-        for (uint32_t at = f.offset; at < f.offset + f.size;) {
-            const uint8_t* q = img_.code.data() + at;
-            if (q[0] == OP_LEA || q[0] == OP_MEMCPY) { slotPtr_.clear(); return; }
-            at += instrLen(q);
-        }
+        // 2) 候选：sb==0 的 LOAD/STORE + 每条指令的表达式栈偏移（sp 是静态的）
+        auto add = [&](long off) {
+            if (off < static_cast<long>(hdr) || bannedSlots_.count(off)) return;
+            slotPtr_[off] = "%slot" + std::to_string(off);
+        };
         for (auto& kv : state_) {
             const long off = static_cast<long>(kv.first);
-            const uint8_t op = img_.code[off];
-            if (op != OP_LOAD && op != OP_STORE) continue;
-            if (img_.code[off + 3] != 0) continue;               // mode1：槽里是指针
-            const State& st = kv.second;
-            const long sb = st.scopes.empty() ? 0 : st.scopes.back();
-            if (sb != 0) continue;                                // 只在函数自身的帧
-            const long base = static_cast<long>(rdLE32(img_.code.data() + off + 4));
-            if (base < static_cast<long>(hdr)) continue;          // 参数/返回区仍走 %frame（来自 %in 的 memcpy）
-            if (bannedSlots_.count(base)) continue;
-            slotPtr_[base] = "%slot" + std::to_string(base);
+            const uint8_t* q = img_.code.data() + off;
+            const uint8_t op = q[0];
+            const long sp = static_cast<long>(kv.second.sp);
+            auto wOf = [&](int i) { return static_cast<long>(tdBytes(q[i])); };
+            if (op == OP_LOAD || op == OP_STORE) {
+                const long sb = kv.second.scopes.empty() ? 0 : kv.second.scopes.back();
+                if (q[3] == 0 && sb == 0) add(rdLE32(q + 4));
+                if (q[3] == 0) { add(sp); }              // 压/弹也走同一地址
+                continue;
+            }
+            switch (op) {
+                case OP_PUSH_REG: case OP_PUSH_IMM: add(sp); break;
+                case OP_POP_REG: add(sp - wOf(1)); break;
+                case OP_ADD: case OP_SUB: case OP_MUL: case OP_AND: case OP_OR: case OP_XOR:
+                case OP_SHL: case OP_SHR: {
+                    const long w = wOf(1);
+                    add(sp - w); add(sp - 2 * w);
+                    break;
+                }
+                case OP_CMP: {
+                    const long w = wOf(2);
+                    add(sp - w); add(sp - 2 * w);
+                    break;
+                }
+                case OP_NEG: case OP_NOT: case OP_CVT: case OP_COUT: add(sp - wOf(1)); break;
+                case OP_GET_ADDRS: add(sp); add(sp + 8); add(sp + 16); add(sp + 24); break;
+                case OP_GET_SYSTEM: add(sp); break;
+                case OP_LEA: add(sp); break;
+                case OP_BRANCH: add(sp - 1); break;
+                default: break;
+            }
         }
-        if (std::getenv("J8_AOT_DEBUG_SLOTS"))
-            std::fprintf(stderr, "[slots] fn%u hdr=%u promoted=%zu banned=%zu\n",
-                         unsigned(fi), hdr, slotPtr_.size(), bannedSlots_.size());
+        if (std::getenv("J8_AOT_DEBUG_SLOTS")) {
+            std::fprintf(stderr, "[slots] fn%u hdr=%u promoted=%zu banned=%zu:", unsigned(fi), hdr,
+                         slotPtr_.size(), bannedSlots_.size());
+            for (auto& kv : slotPtr_) std::fprintf(stderr, " %ld", kv.first);
+            std::fprintf(stderr, " | banned:");
+            for (long o : bannedSlots_) std::fprintf(stderr, " %ld", o);
+            std::fprintf(stderr, " | state=%zu fbsite=%ld", state_.size(), fb);
+            int pushes = 0;
+            for (auto& kv : state_) if (img_.code[kv.first] == OP_PUSH_REG) ++pushes;
+            std::fprintf(stderr, " pushes=%d\n", pushes);
+        }
     }
 
     // ---------------- 函数发射 ----------------
@@ -382,6 +427,9 @@ private:
             fn_ << "  %gin" << r << " = load i64, ptr %gr" << r << ", align 1\n";
             fn_ << "  store i64 %gin" << r << ", ptr %reg" << r << ", align 1\n";
         }
+        // 帧清零：VM 的线程栈是零初始化的；AOT 的 %frame 是栈上未初始化内存，
+        // 满管线 -O3 会把未初始化读当 undef 传播（未定义行为），必须先确定化。
+        if (std::getenv("J8C_AOT_ZERO")) fn_ << "  call void @llvm.memset.p0.i64(ptr %frame, i8 0, i64 " << frame << ", i1 false)\n";
         const uint32_t frameHdr = f.argSize + f.retSize;
         if (frameHdr > 0)
             fn_ << "  call void @llvm.memcpy.p0.p0.i64(ptr %frame, ptr %in, i64 " << frameHdr
@@ -444,6 +492,26 @@ private:
                 if (argOff != img_.funcs[idx].retSize)
                     fail("CALL 的 argBase(" + std::to_string(argOff) + ") 与被调函数 retSize(" +
                          std::to_string(img_.funcs[idx].retSize) + ") 不一致，AOT 帧拷贝无法对齐");
+                // 窗口内的提升槽：调用前写回 %frame（被调函数要从 %in 连续拷贝帧头）
+                const long win = static_cast<long>(argOff) + (idx < img_.funcs.size()
+                    ? static_cast<long>(img_.funcs[idx].argSize) : 0) +
+                    (idx < img_.funcs.size() ? static_cast<long>(img_.funcs[idx].retSize) : 0);
+                auto syncWindow = [&](bool toFrame) {
+                    for (long o = sp; o < sp + win; ++o) {
+                        auto it = slotPtr_.find(o);
+                        if (it == slotPtr_.end()) continue;
+                        const std::string p = gep(o);
+                        const std::string v = tmp();
+                        if (toFrame) {
+                            fn_ << "  " << v << " = load i64, ptr " << it->second << ", align 1\n";
+                            fn_ << "  store i64 " << v << ", ptr " << p << ", align 1\n";
+                        } else {
+                            fn_ << "  " << v << " = load i64, ptr " << p << ", align 1\n";
+                            fn_ << "  store i64 " << v << ", ptr " << it->second << ", align 1\n";
+                        }
+                    }
+                };
+                syncWindow(true);
                 const std::string in = gep(sp);
                 const std::string out = gep(sp + static_cast<long>(retOff));
                 (void)argOff;
@@ -454,6 +522,7 @@ private:
                     fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
                 }
                 fn_ << "  call void @j8f" << idx << "(ptr " << in << ", ptr " << out << ")\n";
+                syncWindow(false);
                 for (int r = 0; r < 16; ++r) {
                     const std::string v = tmp();
                     fn_ << "  " << v << " = load i64, ptr %gr" << r << ", align 1\n";
