@@ -19,4 +19,18 @@ u32 other() { return OK + 41; }
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define SQ(x) ((x) * (x))
 
-void main() { print(which()); print(other()); print(MAX(3, 7)); print(SQ(5)); print(MAX(SQ(2), 1)); }
+#if defined(FEATURE)
+u32 pick() { return 10; }
+#elif defined(MISSING)
+u32 pick() { return 20; }
+#else
+u32 pick() { return 30; }
+#endif
+
+#if 0
+u32 zero() { return 99; }
+#else
+u32 zero() { return 7; }
+#endif
+
+void main() { print(which()); print(other()); print(MAX(3, 7)); print(SQ(5)); print(MAX(SQ(2), 1)); print(pick()); print(zero()); }

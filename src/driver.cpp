@@ -109,6 +109,8 @@ bool parseModuleDirectives(std::string& src, std::vector<std::string>& targets,
             portable = trimStr(t.substr(9));
         } else if (t.rfind("#define", 0) == 0 || t.rfind("#include", 0) == 0 ||
                    t.rfind("#ifdef", 0) == 0 || t.rfind("#ifndef", 0) == 0 ||
+                   t.rfind("#if ", 0) == 0 || t.rfind("#if\t", 0) == 0 ||
+                   t.rfind("#elif", 0) == 0 ||
                    t.rfind("#else", 0) == 0 || t.rfind("#endif", 0) == 0) {
             // 交给 token 级预处理（preprocessMacros）；#include 会在那里报错
             pos = eol + 1;          // 保留行内容，不覆盖
@@ -303,24 +305,68 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                 size_t e = txt.find_first_of(" \t", q);
                 return txt.substr(q, e == std::string::npos ? std::string::npos : e - q);
             };
+            // #if 表达式：支持整数常量与 defined(X)/!defined(X)（最小可用形式）
+            auto evalIfExpr = [&](const std::string& expr) -> bool {
+                std::string e = expr;
+                size_t p2 = e.find_first_not_of(" \t");
+                if (p2 == std::string::npos) return false;
+                e = e.substr(p2);
+                bool neg = false;
+                if (!e.empty() && e[0] == '!') { neg = true; e = e.substr(e.find_first_not_of(" \t!", 0)); }
+                if (e.rfind("defined", 0) == 0) {
+                    size_t q = e.find_first_not_of(" \t", 7);
+                    if (q == std::string::npos) return false;
+                    if (e[q] == '(') ++q;
+                    size_t x = e.find_first_not_of(" \t", q);
+                    size_t y = e.find_first_of(" )\t", x);
+                    const std::string nm = e.substr(x, y == std::string::npos ? std::string::npos : y - x);
+                    bool r = macros.count(nm) > 0;
+                    return neg ? !r : r;
+                }
+                char* endp = nullptr;
+                const long v = std::strtol(e.c_str(), &endp, 0);
+                bool r = v != 0;
+                return neg ? !r : r;
+            };
+            auto outerActive = [&]() {
+                for (size_t ci = 0; ci + 1 < condStack.size(); ++ci) if (!condStack[ci].first) return false;
+                return true;
+            };
+            if (txt.rfind("if", 0) == 0 && txt.size() > 2 &&
+                (txt[2] == ' ' || txt[2] == '\t' || txt[2] == '!' || txt[2] == '(')) {
+                const bool cond = evalIfExpr(txt.substr(2));
+                condStack.push_back({outerActive() && cond, cond});
+                continue;
+            }
+            if (txt.rfind("elif", 0) == 0) {
+                if (!condStack.empty()) {
+                    auto& c = condStack.back();
+                    if (c.second) { c.first = false; }          // 前面已有分支命中
+                    else {
+                        const bool cond = evalIfExpr(txt.substr(4));
+                        c.first = outerActive() && cond;
+                        c.second = cond;
+                    }
+                }
+                continue;
+            }
             if (txt.rfind("ifdef", 0) == 0) {
                 const std::string n = macroArg(5);
-                const bool outer = activeNow();
-                condStack.push_back({outer && macros.count(n) > 0, false});
+                const bool cond = macros.count(n) > 0;
+                condStack.push_back({outerActive() && cond, cond});
                 continue;
             }
             if (txt.rfind("ifndef", 0) == 0) {
                 const std::string n = macroArg(6);
-                const bool outer = activeNow();
-                condStack.push_back({outer && macros.count(n) == 0, false});
+                const bool cond = macros.count(n) == 0;
+                condStack.push_back({outerActive() && cond, cond});
                 continue;
             }
             if (txt.rfind("else", 0) == 0) {
                 if (!condStack.empty()) {
-                    bool outer = true;
-                    for (size_t ci = 0; ci + 1 < condStack.size(); ++ci) if (!condStack[ci].first) outer = false;
                     auto& c = condStack.back();
-                    if (!c.second) { c.first = outer && !c.first; c.second = true; } else c.first = false;
+                    if (c.second) c.first = false;
+                    else { c.first = outerActive(); c.second = true; }
                 }
                 continue;
             }
