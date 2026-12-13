@@ -1174,6 +1174,7 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             if (vs.width <= 0) vs.width = 8;
             vs.name = vd->name;
             vs.isStatic = vd->isStatic;
+            vs.isConst = vd->isConst;
             int id = nextVarId_++;
             inst->slots[id] = vs;
             inst->localVarIds[vd->name] = id;
@@ -1697,6 +1698,13 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
         case ExprKind::Assign: {
             Type* lt = checkExpr(e->lhs.get(), inst);
             Type* rt = checkExpr(e->rhs.get(), inst);
+            // const 变量不可赋值（C 语义）
+            if (e->lhs->kind == ExprKind::VarRef) {
+                VarSlot* vs = findVar(inst, e->lhs->name);
+                if (vs && vs->isConst) {
+                    Diag::error(e->loc, "assignment to const variable '" + e->lhs->name + "'");
+                }
+            }
             if (!e->lhs->lvalue) {
                 Diag::error(e->loc, "assignment target is not assignable");
             }
