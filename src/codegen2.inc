@@ -955,24 +955,24 @@ void CodeGen::emitVariadicCall(FuncInstance* callee, std::vector<ExprPtr>& args,
         pushReg(0, 8);
     }
     // 3) 堆块：[count][extra...]
-    const int bslot = tempOffset(inst, 7);
+    const int bslot = tempOffset(inst, 0);          // 帧内只有 6 个 temp 槽（0..5）
     ins(OP_NEW_ARRAY, std::to_string((extraN + 1) * 8) + " " + std::to_string(bslot), "vararg block");
     for (size_t j = extraN; j-- > 0;) {   // 逆序弹出，写入块内
-        popReg(0, 8);                     // 实参值
+        popReg(2, 8);                     // 实参值 → R2（不占 temp）
         loadSlot(1, 8, bslot);            // 块指针
         pushReg(1, 8);
         pushConst(8, 8 + static_cast<uint64_t>(j) * 8);
         insT(OP_ADD, TD_PTR);
         popReg(1, 8);
-        storeSlot(1, 8, tempOffset(inst, 0));
-        storePtr(0, 8, tempOffset(inst, 0));
+        storeSlot(1, 8, tempOffset(inst, 1));   // 地址 → temp1
+        storePtr(2, 8, tempOffset(inst, 1));
     }
-    {   // count
+    {   // count（块首 8 字节）
         loadSlot(0, 8, bslot);
-        storeSlot(0, 8, tempOffset(inst, 0));
+        storeSlot(0, 8, tempOffset(inst, 1));
         pushConst(8, static_cast<uint64_t>(extraN));
-        popReg(1, 8);
-        storePtr(1, 8, tempOffset(inst, 0));
+        popReg(2, 8);
+        storePtr(2, 8, tempOffset(inst, 1));
     }
     // 4) 调用窗口：固定参数 + __va 块指针
     ins(OP_SCOPE_PUSH, "", "call " + callee->key);

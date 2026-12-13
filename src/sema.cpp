@@ -560,8 +560,7 @@ void Sema::buildTables() {
                 break;
             }            case DeclKind::Function: {
                 if (d->isVariadic) {
-                    Diag::error(d->loc, "可变参数 (…) 暂不支持：VM 单帧调用约定下，被调局部区会覆盖调用者的可变实参区"
-                                         "（需要双帧调用约定；语法与 va_arg 内建已就绪）");
+                    Diag::error(d->loc, "可变参数 (…) 暂不支持：需要双帧调用约定（语法与 va_arg 内建已就绪）");
                     d->isVariadic = false;
                 }
                 FuncSym sym;
