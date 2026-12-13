@@ -8,6 +8,8 @@
 //       → 代码生成（Jadeight 汇编）→ 复用 jadeight_asm 汇编器 → .bc（LE 头，VM 兼容）
 
 #include <fstream>
+#include <functional>
+#include <map>
 #include <iostream>
 #include <chrono>
 #include <sstream>
@@ -105,6 +107,10 @@ bool parseModuleDirectives(std::string& src, std::vector<std::string>& targets,
             }
         } else if (t.rfind("#portable", 0) == 0) {
             portable = trimStr(t.substr(9));
+        } else if (t.rfind("#define", 0) == 0 || t.rfind("#include", 0) == 0) {
+            // 交给 token 级预处理（preprocessMacros）；#include 会在那里报错
+            pos = eol + 1;          // 保留行内容，不覆盖
+            continue;
         } else {
             err = "未知的模块指令: " + t;
             return false;
@@ -139,6 +145,63 @@ struct PhaseTimer {
     }
 };
 } // namespace
+
+
+// ---- 预处理：对象式宏 #define NAME value（token 级展开，字符串/注释里不受影响）----
+static bool preprocessMacros(std::vector<Token>& toks) {
+    std::map<std::string, std::string> macros;
+    std::vector<Token> out;
+    std::function<void(const std::string&, std::vector<Token>&, int)> expand = [&](const std::string& text, std::vector<Token>& dst, int depth) {
+        if (depth > 32) return;
+        Lexer lx(text);
+        auto ts = lx.tokenize();
+        for (auto& t : ts) {
+            if (t.kind == Tok::End) break;
+            if (t.kind == Tok::Ident) {
+                auto it = macros.find(t.text);
+                if (it != macros.end()) { expand(it->second, dst, depth + 1); continue; }
+            }
+            dst.push_back(t);
+        }
+    };
+    for (auto& t : toks) {
+        if (t.kind == Tok::Pragma) {
+            std::string txt = t.text;
+            size_t p = txt.find_first_not_of(" \t");
+            if (p == std::string::npos) continue;
+            txt = txt.substr(p);
+            if (txt.rfind("define", 0) == 0) {
+                size_t q = txt.find_first_not_of(" \t", 6);
+                if (q == std::string::npos) continue;
+                size_t e = txt.find_first_of(" \t(", q);
+                const std::string name = txt.substr(q, e == std::string::npos ? std::string::npos : e - q);
+                std::string val = (e == std::string::npos) ? "1" : txt.substr(e);
+                size_t v = val.find_first_not_of(" \t");
+                val = (v == std::string::npos) ? "1" : val.substr(v);
+                macros[name] = val;
+                continue;   // 宏定义行本身不进入语法
+            }
+            if (txt.rfind("include", 0) == 0) {
+                Diag::error(t.loc, "#include 暂不支持（J8 不是 C 前端）");
+                return false;
+            }
+            out.push_back(t);   // 其他 #pragma 等原样保留
+            continue;
+        }
+        if (t.kind == Tok::Ident) {
+            auto it = macros.find(t.text);
+            if (it != macros.end()) { expand(it->second, out, 0); continue; }
+        }
+        out.push_back(t);
+    }
+    toks = std::move(out);
+    if (std::getenv("J8C_DEBUG_MACRO")) {
+        std::fprintf(stderr, "[macro] defined %zu:", macros.size());
+        for (auto& kv : macros) std::fprintf(stderr, " %s=%s", kv.first.c_str(), kv.second.c_str());
+        std::fprintf(stderr, " | tokens=%zu\n", toks.size());
+    }
+    return true;
+}
 
 int main(int argc, char* argv[]) {
     PhaseTimer timer;
@@ -253,6 +316,10 @@ int main(int argc, char* argv[]) {
     auto toks = lexer.tokenize();
     if (!lexer.ok() || Diag::errorCount) {
         std::cerr << "j8c: 词法分析失败\n";
+        return 1;
+    }
+    if (!preprocessMacros(toks)) {
+        std::cerr << "j8c: 预处理失败\n";
         return 1;
     }
 
