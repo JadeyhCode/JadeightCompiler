@@ -11,7 +11,7 @@ namespace j8 {
 enum class Tok {
     End, Ident, Int, Float, Str, Char,
     LParen, RParen, LBrace, RBrace, LBracket, RBracket,
-    Comma, Semicolon, Colon, Dot, Arrow, Question,
+    Comma, Semicolon, Colon, Dot, Ellipsis, Arrow, Question,
     Plus, Minus, Star, Slash, Percent,
     Amp, Pipe, Caret, Tilde, Bang, Lt, Gt, Shl, Shr,
     AmpAmp, PipePipe, EqEq, BangEq, Le, Ge,

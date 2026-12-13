@@ -260,7 +260,7 @@ std::vector<Token> Lexer::tokenize() {
             case ',': t.kind = Tok::Comma; break;
             case ';': t.kind = Tok::Semicolon; break;
             case ':': t.kind = Tok::Colon; break;
-            case '.': t.kind = Tok::Dot; break;
+            case '.': t.kind = (peek() == '.' && peek(1) == '.') ? (advance(), advance(), Tok::Ellipsis) : Tok::Dot; break;
             case '?': t.kind = Tok::Question; break;
             case '+':
                 if (peek() == '+') { advance(); t.kind = Tok::Inc; }

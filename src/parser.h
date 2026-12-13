@@ -40,7 +40,7 @@ private:
     DeclPtr parseComponent();
     DeclPtr parseSystem();
     DeclPtr parseExtern();
-    bool parseParamList(std::vector<Param>& out, bool& hasThis);
+    bool parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVariadic = nullptr);
     bool parseTypeName(std::string& out, Type*& resolved);
     bool parseFieldList(std::vector<Field>& out);
 

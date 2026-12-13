@@ -200,6 +200,7 @@ struct Decl {
     int paramBytes = 0;
     int localBytes = 0;
     int retBytes = 0;
+    bool isVariadic = false;   // ... 可变参数
     int maxExprDepth = 0;      // 表达式的最大栈深（字节）
     int codeOffset = -1;       // 函数入口字节码偏移
     bool isMain = false;

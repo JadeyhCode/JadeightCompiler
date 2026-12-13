@@ -559,6 +559,10 @@ void Sema::buildTables() {
                 functions[d->name] = sym;
                 break;
             }            case DeclKind::Function: {
+                if (d->isVariadic) {
+                    Diag::error(d->loc, "可变参数 (…) 暂不支持：VM 单帧调用约定下，被调局部区会覆盖调用者的可变实参区");
+                    d->isVariadic = false;   // 标记已报错，后续照常解析（不生成代码）
+                }
                 FuncSym sym;
                 sym.name = d->name;
                 sym.decl = d.get();
@@ -1617,15 +1621,21 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
     }
     FuncInstance* callee = getInstance(name, {});
     if (!callee) return Type::err();
-    if (e->args.size() != callee->paramTypes.size()) {
+    const bool variadic = callee->fn && callee->fn->isVariadic;
+    if (variadic ? (e->args.size() < callee->paramTypes.size())
+                 : (e->args.size() != callee->paramTypes.size())) {
         Diag::error(e->loc, "wrong number of arguments to '" + name + "': expected " +
-                            std::to_string(callee->paramTypes.size()));
+                            std::to_string(callee->paramTypes.size()) + (variadic ? " or more" : ""));
         return Type::err();
     }
     for (size_t i = 0; i < e->args.size(); ++i) {
         Type* at = checkExpr(e->args[i].get(), inst);
-        if (!checkAssignable(callee->paramTypes[i], at, e->loc)) {
+        if (i < callee->paramTypes.size() && !checkAssignable(callee->paramTypes[i], at, e->loc)) {
             Diag::error(e->loc, "argument " + std::to_string(i) + " type mismatch for '" + name + "'");
+        }
+        if (i >= callee->paramTypes.size() && at && !at->isNumeric() && at->kind != TypeKind::Ptr &&
+            at->kind != TypeKind::Bool && at->kind != TypeKind::Char) {
+            Diag::error(e->loc, "variadic argument " + std::to_string(i) + " must be scalar");
         }
     }
     e->resolved = new ResolvedCall;
@@ -1740,6 +1750,16 @@ Type* Sema::checkBuiltin(Expr* e, FuncInstance* inst, const std::string& name) {
         }
         return checkExpr(e->args[i].get(), inst);
     };
+    if (name == "va_arg") {
+        // 可变参数：va_arg(i) 读取第 i 个额外实参（8 字节；i 必须是常量）
+        if (e->args.size() < 1) { Diag::error(e->loc, "va_arg needs an index"); return Type::err(); }
+        Type* idx = checkExpr(e->args[0].get(), inst);
+        if (!idx->isInt()) { Diag::error(e->loc, "va_arg index must be an integer"); return Type::err(); }
+        if (e->args.size() >= 2) {
+            return checkExpr(e->args[1].get(), inst);   // va_arg(i, T)：按 T 返回
+        }
+        return Type::make(TypeKind::U64);
+    }
     if (name == "print") {
         for (size_t i = 0; i < e->args.size(); ++i) {
             Type* t = checkExpr(e->args[i].get(), inst);

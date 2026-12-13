@@ -944,11 +944,14 @@ void CodeGen::emitStaticCall(FuncInstance* callee, std::vector<ExprPtr>& args, F
     // 参数在 SCOPE_PUSH 前求值（用调用者的 base），存入 R4+i
     for (size_t i = 0; i < args.size(); ++i) {
         emitExpr(args[i].get(), inst);
+        int w = 8;
         if (i < callee->paramTypes.size()) {
             coerceOnStack(args[i]->type, callee->paramTypes[i], inst);
+            Type* pt = callee->paramTypes[i];
+            w = pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt));
+        } else {
+            coerceOnStack(args[i]->type, Type::make(TypeKind::U64), inst);
         }
-        Type* pt = callee->paramTypes[i];
-        int w = pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt));
         if (w <= 0) w = 8;
         popReg(4 + static_cast<int>(i), w);
     }
@@ -958,14 +961,19 @@ void CodeGen::emitStaticCall(FuncInstance* callee, std::vector<ExprPtr>& args, F
         em_.pushD(callee->retBytes);
     }
     for (size_t i = 0; i < args.size(); ++i) {
-        Type* pt = callee->paramTypes[i];
-        int w = pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt));
+        int w = 8;
+        if (i < callee->paramTypes.size()) {
+            Type* pt = callee->paramTypes[i];
+            w = pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt));
+        }
         if (w <= 0) w = 8;
         pushReg(4 + static_cast<int>(i), w);
     }
     // 帧基址 X：CALL 用「调用者 CALL 时的 sp」当被调函数帧基址，故先把 sp 收回 X。
     // ret 区在 [X, X+retBytes)，参数在 [X+retBytes, …)，与 v2 的内存布局完全一致。
-    const int frameAbove = callee->retBytes + callee->paramBytes;
+    int pushedBytes = callee->paramBytes;
+    for (size_t i = callee->paramTypes.size(); i < args.size(); ++i) pushedBytes += 8;
+    const int frameAbove = callee->retBytes + pushedBytes;
     if (frameAbove) { ins(OP_STACK_MOVE, std::to_string(frameAbove), "frame base"); em_.popD(frameAbove); }
     ins(OP_CALL, std::to_string(idx) + ", " + std::to_string(callee->retBytes) + ", 0", "call " + callee->key);
     // 读返回值到寄存器（v3 的 RET 已把 sp/scope 还原，此处 sp 就是 X）
@@ -1254,6 +1262,29 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
     // ECS 无模板调用
     if (name == "spawn" || name == "despawn" || name == "alive" || name == "entity_count") {
         emitEcs(e, inst, name, "");
+        return;
+    }
+    // 可变参数：va_arg(i[, T]) → 读 [R15 + paramBytes + i*8]
+    if (name == "va_arg") {
+        auto* idxE = e->args[0].get();
+        // 地址 = R15（参数基址）+ paramBytes + i*8（i 可以是运行期值）
+        pushReg(15, 8);
+        emitExpr(idxE, inst);
+        coerceOnStack(idxE->type, Type::make(TypeKind::U64), inst);
+        pushConst(8, 8);
+        insT(OP_MUL, TD_U64);
+        if (inst->paramBytes != 0) {
+            pushConst(8, static_cast<uint64_t>(inst->paramBytes));
+            insT(OP_ADD, TD_U64);
+        }
+        insT(OP_ADD, TD_PTR);
+        popReg(0, 8);
+        storeSlot(0, 8, tempOffset(inst, 0));
+        loadPtr(0, 8, tempOffset(inst, 0));
+        Type* rt = e->type;
+        int w = rt ? typeWidth(rt) : 8;
+        if (w <= 0 || w > 8) w = 8;
+        pushReg(0, w);
         return;
     }
     // 内建

@@ -94,12 +94,18 @@ bool Parser::parseFieldList(std::vector<Field>& out) {
     return true;
 }
 
-bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis) {
+bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVariadic) {
     hasThis = false;
+    if (isVariadic) *isVariadic = false;
     if (!expect(Tok::LParen, "'('")) return false;
     if (accept(Tok::RParen)) return true;
 
     for (;;) {
+        if (at(Tok::Ellipsis)) {          // C 可变参数 ...
+            next();
+            if (isVariadic) *isVariadic = true;
+            break;
+        }
         // 可能带 this 参数：`ret name(this, ...)`
         if (at(Tok::Ident) && peek().text == "this") {
             next();
@@ -246,7 +252,7 @@ DeclPtr Parser::parseFunctionOrDecl() {
     }
 
     bool hasThis = false;
-    if (!parseParamList(fn->params, hasThis)) return nullptr;
+    if (!parseParamList(fn->params, hasThis, &fn->isVariadic)) return nullptr;
 
     if (accept(Tok::Semicolon)) {
         // 函数前置声明（非 extern）：暂不支持，报错
