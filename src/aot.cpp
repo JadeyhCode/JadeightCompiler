@@ -204,7 +204,8 @@ private:
     std::set<int> usedRegs_;                 // 本函数实际用到的 VM 寄存器（裁剪 CALL/RET 同步）
     std::set<int> regDecls_;                 // 本函数体引用到的寄存器（要发 alloca）
     std::set<int> regAbi_;                   // 标量签名函数：寄存器传参 ABI（i64 @j8rN(i64)）
-    std::set<int> addrTaken_;                // 被 FUNC_ADDR 取址（必须帧 ABI 以便间接派发）
+    std::set<int> addrTaken_;
+    int threads_ = 0;                        // AOT SPMD 线程数（0=运行时读 J8_THREADS，默认 1）                // 被 FUNC_ADDR 取址（必须帧 ABI 以便间接派发）
     std::map<int, std::set<int>> liveIn_;    // 函数 → 进入时可能需要读的 VM 寄存器
     bool curRa_ = false;                     // 当前函数是否走寄存器 ABI
     std::map<int, std::map<long, int>> paramW_;   // 函数 → (参数偏移 → 宽度)
@@ -330,9 +331,10 @@ private:
         ir_ << "declare double @log(double)\n\n";
         // 码流（数据段/字符串字面量都在里面）
             ir_ << "declare void @j8_keep(ptr)\n";
-        ir_ << "@j8_regs = global [16 x i64] zeroinitializer\n";
-        ir_ << "@j8_thread = global [4096 x i8] zeroinitializer\n";   // Thread 替身：静态区在偏移 192
-        ir_ << "@j8_escape = global i64 0\n";                         // 帧地址逃逸点（阻止 DSE 消除帧内存储）
+        ir_ << "@j8_regs = thread_local global [16 x i64] zeroinitializer\n";
+        ir_ << "@j8_thread = thread_local global [4096 x i8] zeroinitializer\n";   // Thread 替身：静态区在偏移 192
+        ir_ << "@j8_escape = thread_local global i64 0\n";                         // 帧地址逃逸点（阻止 DSE 消除帧内存储）
+        ir_ << "declare void @j8_run(i32, ptr)\n";                  // SPMD 启动：N 个线程各跑入口函数
         ir_ << "@j8_code = private constant [" << img_.code.size() << " x i8] c\""
             << hexEscape(img_.code) << "\"\n\n";
     }
@@ -356,6 +358,7 @@ private:
             case OP_LEA: return 8;
             case OP_GET_ADDRS: return 32;
             case OP_GET_SYSTEM: return 8;
+            case OP_ATOMIC_CAS: return -7;   // 弹 u64 expected，压 u8 结果
             case OP_FUNC_ADDR: return 8;
             case OP_BRANCH: return -1;
             default: return 0;
@@ -969,6 +972,77 @@ private:
                 fn_ << "  ret void\n";
                 return true;
             }
+            case OP_ATOMIC_LOAD: case OP_ATOMIC_STORE: case OP_ATOMIC_XCHG:
+            case OP_ATOMIC_CAS: case OP_ATOMIC_ADD: {
+                const uint8_t td = p[1], r = p[2] & 0x0F, mode = p[3];
+                const uint32_t off = rdLE32(p + 4);
+                const long base = sb + static_cast<long>(off);
+                const int w = tdBytes(td);
+                if (w != 4 && w != 8) { fail("原子指令仅支持 4/8 字节宽度"); return true; }
+                auto slotAddr = [&](long o) -> std::string {
+                    auto it = slotPtr_.find(o);
+                    return (it != slotPtr_.end()) ? it->second : gep(o);
+                };
+                std::string addr;
+                if (mode == 0) {
+                    addr = slotAddr(base);
+                } else {
+                    const std::string pv = ld(TD_U64, base);
+                    addr = tmp();
+                    fn_ << "  " << addr << " = inttoptr i64 " << pv << " to ptr\n";
+                }
+                const std::string ty = (w == 4) ? "i32" : "i64";
+                const std::string al = std::to_string(w);
+                const std::string rv = tmp();
+                fn_ << "  " << rv << " = load i64, ptr " << reg(r) << ", align 1\n";
+                auto narrow = [&](const std::string& v) -> std::string {
+                    if (w == 8) return v;
+                    const std::string t = tmp();
+                    fn_ << "  " << t << " = trunc i64 " << v << " to i32\n";
+                    return t;
+                };
+                auto widen = [&](const std::string& v) -> std::string {
+                    if (w == 8) return v;
+                    const std::string z = tmp();
+                    fn_ << "  " << z << " = zext i32 " << v << " to i64\n";
+                    return z;
+                };
+                if (op == OP_ATOMIC_LOAD) {
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = load atomic " << ty << ", ptr " << addr << " seq_cst, align " << al << "\n";
+                    fn_ << "  store i64 " << widen(v) << ", ptr " << reg(r) << ", align 1\n";
+                    prov_.erase(rloc(r)); provArr_.erase(rloc(r));
+                    return false;
+                }
+                if (op == OP_ATOMIC_STORE) {
+                    fn_ << "  store atomic " << ty << " " << narrow(rv) << ", ptr " << addr << " seq_cst, align " << al << "\n";
+                    return false;
+                }
+                if (op == OP_ATOMIC_XCHG || op == OP_ATOMIC_ADD) {
+                    const std::string oldv = tmp();
+                    fn_ << "  " << oldv << " = atomicrmw " << (op == OP_ATOMIC_XCHG ? "xchg" : "add")
+                        << " ptr " << addr << ", " << ty << " " << narrow(rv) << " seq_cst\n";
+                    fn_ << "  store i64 " << widen(oldv) << ", ptr " << reg(r) << ", align 1\n";
+                    prov_.erase(rloc(r)); provArr_.erase(rloc(r));
+                    return false;
+                }
+                // CAS：弹 expected(u64) → cmpxchg → reg[r]=旧值，压 u8 成功标志
+                const long expOff = sp - 8;
+                const std::string expv = ld(TD_U64, expOff);
+                const std::string pair = tmp();
+                fn_ << "  " << pair << " = cmpxchg ptr " << addr << ", " << ty << " " << narrow(expv)
+                    << ", " << ty << " " << narrow(rv) << " seq_cst seq_cst\n";
+                const std::string oldv = tmp(), okv = tmp();
+                fn_ << "  " << oldv << " = extractvalue { " << ty << ", i1 } " << pair << ", 0\n";
+                fn_ << "  " << okv << " = extractvalue { " << ty << ", i1 } " << pair << ", 1\n";
+                fn_ << "  store i64 " << widen(oldv) << ", ptr " << reg(r) << ", align 1\n";
+                const std::string ok8 = tmp();
+                fn_ << "  " << ok8 << " = zext i1 " << okv << " to i8\n";
+                st(TD_U8, expOff, ok8);
+                prov_.erase(rloc(r)); provArr_.erase(rloc(r));
+                prov_.erase(sloc(expOff)); provArr_.erase(sloc(expOff));
+                return false;
+            }
             case OP_STACK_INIT: case OP_STACK_ALLOC: case OP_STACK_MOVE:
             case OP_SCOPE_PUSH: case OP_SCOPE_POP:
                 return false;
@@ -1510,8 +1584,7 @@ private:
         (void)save;
         ir_ << "define i32 @main() {\n";
         ir_ << "entry:\n";
-        ir_ << "  %buf = alloca [1024 x i8], align 1\n";
-        ir_ << "  call void @j8f" << e << "(ptr %buf, ptr %buf)\n";
+        ir_ << "  call void @j8_run(i32 " << threads_ << ", ptr @j8f" << e << ")\n";
         ir_ << "  ret i32 0\n";
         ir_ << "}\n";
     }

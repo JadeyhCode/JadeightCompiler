@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 
 void j8_print(int td, unsigned long long v) {
     switch (td) {
@@ -63,3 +64,37 @@ void *j8_dlsym(void *h, const char *name) { return dlsym(h, name); }
 
 /* 帧地址逃逸屏障：阻止 LLVM 把经指针间接读取的帧内存储当死代码消除 */
 void j8_keep(void* p) { (void)p; }
+
+/* ---------------- SPMD 线程运行时（与 VM 的 --threads N 语义一致） ---------------- */
+static _Thread_local int j8_tid_ = 0;
+static void (*j8_entry_)(void*, void*);
+static unsigned char* j8_shared_;
+#define J8_SHARED_BYTES (1u << 16)
+
+unsigned int tid(void) { return (unsigned int)j8_tid_; }
+unsigned long long shared_buf(void) { return (unsigned long long)j8_shared_; }
+
+static void* j8_worker(void* arg) {
+    j8_tid_ = (int)(long)arg;
+    unsigned char buf[2048];
+    j8_entry_(buf, buf);
+    return 0;
+}
+
+/* n<=0：读环境变量 J8_THREADS（默认 1） */
+void j8_run(int n, void* fn) {
+    j8_entry_ = (void (*)(void*, void*))fn;
+    if (!j8_shared_) j8_shared_ = (unsigned char*)calloc(1, J8_SHARED_BYTES);
+    if (n <= 0) {
+        const char* e = getenv("J8_THREADS");
+        n = (e && *e) ? atoi(e) : 1;
+    }
+    if (n <= 1) { j8_worker(0); return; }
+    if (n > 64) n = 64;
+    pthread_t th[64];
+    int m = 0;
+    for (int i = 0; i < n; ++i)
+        if (pthread_create(&th[i], 0, j8_worker, (void*)(long)i) == 0) ++m;
+        else break;
+    for (int i = 0; i < m; ++i) pthread_join(th[i], 0);
+}
