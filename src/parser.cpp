@@ -183,7 +183,25 @@ std::unique_ptr<Program> Parser::parseProgram() {
         }
         // typedef <type> <alias>;（C 兼容）
         if (at(Tok::Ident) && peek().text == "typedef") {
+            const SourceLoc tdLoc = peek().loc;
             next();
+            // 匿名结构体 typedef：typedef struct { ... } P;
+            if (at(Tok::KwStruct) && at(Tok::LBrace, 1)) {
+                next();   // struct
+                if (!expect(Tok::LBrace, "'{'")) break;
+                auto dd = std::make_unique<Decl>(DeclKind::Struct, tdLoc);
+                std::vector<Field> fields;
+                if (!parseFieldList(fields)) break;
+                if (!expect(Tok::RBrace, "'}'")) break;
+                if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected typedef name"); ok_ = false; break; }
+                dd->name = next().text;
+                dd->fields = std::move(fields);
+                expect(Tok::Semicolon, "';'");
+                typedefs_[dd->name] = dd->name;
+                prog->decls.push_back(std::move(dd));
+                if (!ok_) break;
+                continue;
+            }
             std::string tn; Type* res = nullptr;
             if (!parseTypeName(tn, res)) { ok_ = false; break; }
             if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected typedef name"); ok_ = false; break; }
