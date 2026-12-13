@@ -608,7 +608,12 @@ void Sema::buildTables() {
             vs.type = gt;
             vs.isStatic = true;   // 全局变量存于线程静态区（复用 static 机制）
             int w = sizeOf(gt);
-            if (d->arraySize > 0) { vs.isArray = true; vs.type = Type::makePtr(gt); w = d->arraySize * w; }
+            if (d->arraySize > 0) {
+                vs.isArray = true;
+                vs.type = Type::makePtr(gt);
+                vs.arrayDim2 = d->arrayDim2;
+                w = d->arraySize * w;
+            }
             vs.width = w > 0 ? w : 8;
             globals[d->name] = std::move(vs);
             globalDecls.push_back(d.get());
@@ -2270,6 +2275,7 @@ bool Sema::run() {
     // 全局变量初值：在 main 实例上下文求常量（供代码生成写入静态数据区）
     for (Decl* gd : globalDecls) {
         if (gd->init) checkExpr(gd->init.get(), mi);
+        for (auto& fi : gd->fieldInits) checkExpr(fi.get(), mi);
     }
     return Diag::errorCount == 0;
 }

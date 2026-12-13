@@ -226,6 +226,23 @@ void CodeGen::planStatics() {
         std::vector<uint8_t> bytes(static_cast<size_t>(w), 0);
         for (Decl* gd : sema_->globalDecls) {
             if (!gd || gd->name != gname || !gd->init) continue;
+            if (!gd->fieldInits.empty()) {
+                const int n = gd->arraySize > 0 ? gd->arraySize : static_cast<int>(gd->fieldInits.size());
+                const int ew = n > 0 ? w / n : 1;
+                int k2 = 0;
+                for (auto& fi : gd->fieldInits) {
+                    if (k2 >= n) break;
+                    if (fi->constVal && fi->constVal->valid) {
+                        const uint64_t v = fi->constVal->i;
+                        for (int b = 0; b < ew && b < 8; ++b) {
+                            const int at = k2 * ew + b;
+                            if (at < w) bytes[static_cast<size_t>(at)] = static_cast<uint8_t>((v >> (b * 8)) & 0xFF);
+                        }
+                    }
+                    ++k2;
+                }
+                break;
+            }
             if (gd->init->kind == ExprKind::StrLit) {
                 const std::string& txt = gd->init->name.empty() ? gd->init->strVal : gd->init->name;
                 for (size_t k = 0; k < txt.size() && static_cast<int>(k) < w; ++k)

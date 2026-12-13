@@ -1,4 +1,5 @@
 // parser.cpp — J8 语法分析器实现
+#include <functional>
 #include "parser.h"
 
 #include <cstring>
@@ -279,6 +280,8 @@ std::unique_ptr<Program> Parser::parseProgram() {
         DeclPtr d = parseFunctionOrDecl();
         if (!d) { ok_ = false; break; }
         prog->decls.push_back(std::move(d));
+        for (auto& extra : pendingDecls_) prog->decls.push_back(std::move(extra));
+        pendingDecls_.clear();
         if (!ok_) break;
     }
     return prog;
@@ -331,8 +334,53 @@ DeclPtr Parser::parseFunctionOrDecl() {
         if (accept(Tok::LBracket)) {
             if (at(Tok::Int)) gv->arraySize = static_cast<int>(next().intVal);
             expect(Tok::RBracket, "']'");
+            // 全局二维数组：[N][M] → 扁平 N*M，行宽 M
+            if (accept(Tok::LBracket)) {
+                if (at(Tok::Int)) {
+                    const int m2 = static_cast<int>(next().intVal);
+                    gv->arraySize *= m2;
+                    gv->arrayDim2 = m2;
+                }
+                expect(Tok::RBracket, "']'");
+            }
         }
-        if (accept(Tok::Assign)) gv->init = parseExpr();
+        if (accept(Tok::Assign)) {
+            if (at(Tok::LBrace)) {
+                std::function<void(std::vector<ExprPtr>&)> parseInitList2 = [&](std::vector<ExprPtr>& out) {
+                    if (!expect(Tok::LBrace, "'{'")) return;
+                    while (!at(Tok::RBrace) && !at(Tok::End)) {
+                        if (at(Tok::LBrace)) parseInitList2(out);
+                        else out.push_back(parseExpr());
+                        if (!accept(Tok::Comma)) break;
+                    }
+                    expect(Tok::RBrace, "'}'");
+                };
+                parseInitList2(gv->fieldInits);
+            } else {
+                gv->init = parseExpr();
+            }
+        }
+        // 全局多声明符：T a = 0, b = 0; —— 额外声明进 pendingDecls_
+        while (accept(Tok::Comma)) {
+            auto extra = std::make_unique<Decl>(DeclKind::Var, peek().loc);
+            extra->retTypeName = gv->retTypeName;
+            if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; break; }
+            extra->name = next().text;
+            if (accept(Tok::LBracket)) {
+                if (at(Tok::Int)) extra->arraySize = static_cast<int>(next().intVal);
+                expect(Tok::RBracket, "']'");
+                if (accept(Tok::LBracket)) {
+                    if (at(Tok::Int)) {
+                        const int m3 = static_cast<int>(next().intVal);
+                        extra->arraySize *= m3;
+                        extra->arrayDim2 = m3;
+                    }
+                    expect(Tok::RBracket, "']'");
+                }
+            }
+            if (accept(Tok::Assign)) extra->init = parseExpr();
+            pendingDecls_.push_back(std::move(extra));
+        }
         expect(Tok::Semicolon, "';'");
         return gv;
     }
@@ -858,13 +906,17 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
                 s->varDecl->fieldInits.push_back(std::move(lit));
             }
         } else if (at(Tok::LBrace)) {
-            // 结构体初始化 {a, b, ...}
-            next();
-            while (!at(Tok::RBrace) && !at(Tok::End)) {
-                s->varDecl->fieldInits.push_back(parseExpr());
-                if (!accept(Tok::Comma)) break;
-            }
-            expect(Tok::RBrace, "'}'");
+            // 结构体/数组初始化 {a, b, ...}（支持二维嵌套 {{..},{..}}，展平）
+            std::function<void(std::vector<ExprPtr>&)> parseInitList = [&](std::vector<ExprPtr>& out) {
+                if (!expect(Tok::LBrace, "'{'")) return;
+                while (!at(Tok::RBrace) && !at(Tok::End)) {
+                    if (at(Tok::LBrace)) parseInitList(out);
+                    else out.push_back(parseExpr());
+                    if (!accept(Tok::Comma)) break;
+                }
+                expect(Tok::RBrace, "'}'");
+            };
+            parseInitList(s->varDecl->fieldInits);
         } else {
             s->varDecl->init = parseExpr();
         }
