@@ -1,0 +1,14 @@
+// t38: 函数指针数组（运算表）
+typedef int (*BinOp)(int, int);
+
+static int add(int a, int b) { return a + b; }
+static int sub(int a, int b) { return a - b; }
+static int mul(int a, int b) { return a * b; }
+
+void main() {
+    BinOp ops[3];
+    ops[0] = add;
+    ops[1] = sub;
+    ops[2] = mul;
+    for (int i = 0; i < 3; i++) print(ops[i](7, 3));
+}

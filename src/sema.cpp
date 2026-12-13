@@ -1227,10 +1227,15 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             vs.type = t;
             vs.width = sizeOf(t);
             if (vd->isFnPtr) {
-                // 函数指针：8 字节代码地址 + 签名（参数/返回字节数）
+                // 函数指针：8 字节代码地址 + 签名（参数/返回字节数）；数组形式 N*8
                 vs.isFnPtr = true;
-                vs.width = 8;
+                const int fnCount = vd->arraySize > 0 ? vd->arraySize : 1;
+                vs.width = 8 * fnCount;
                 t = Type::makePtr(Type::make(TypeKind::Void));   // 值语义上是 8 字节指针
+                if (vd->arraySize > 0) {
+                    vs.isArray = true;
+                    t = Type::makePtr(t);   // 函数指针数组：元素为 fn-ptr
+                }
                 vs.type = t;
                 vd->type = t;
                 vs.fnRetType = resolveType(vd->fnRetTypeName, &inst->typeEnv);
@@ -1851,6 +1856,36 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
 // ==================== 调用解析 ====================
 Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
     const std::string& name = e->callee;
+    // 任意表达式作为被调对象（函数指针数组元素等）：签名取该数组变量的 fn-ptr 签名
+    if (e->lhs) {
+        checkExpr(e->lhs.get(), inst);
+        VarSlot* fv = nullptr;
+        Expr* base = e->lhs.get();
+        while (base && base->kind == ExprKind::Index) base = base->lhs.get();
+        if (base && base->kind == ExprKind::VarRef) fv = findVar(inst, base->name);
+        if (fv && fv->isFnPtr) {
+            if (e->args.size() != fv->fnParamTypes.size()) {
+                Diag::error(e->loc, "wrong number of arguments through function pointer array");
+                return Type::err();
+            }
+            for (size_t i = 0; i < e->args.size(); ++i) {
+                Type* at = checkExpr(e->args[i].get(), inst);
+                if (i < fv->fnParamTypes.size() && !checkAssignable(fv->fnParamTypes[i], at, e->loc)) {
+                    Diag::error(e->loc, "argument type mismatch for function pointer array");
+                }
+            }
+            e->resolved = new ResolvedCall;
+            e->resolved->isIndirect = true;
+            e->resolved->fnPtrSlot = -1;   // 目标由 lhs 表达式求值
+            e->resolved->indRetBytes = fv->fnRetBytes;
+            e->resolved->indArgBytes = fv->fnArgBytes;
+            e->resolved->indParamTypes = fv->fnParamTypes;
+            e->resolved->indRetType = fv->fnRetType;
+            return fv->fnRetType ? fv->fnRetType : Type::make(TypeKind::Void);
+        }
+        Diag::error(e->loc, "cannot call this expression");
+        return Type::err();
+    }
     // 函数指针变量：间接调用
     {
         VarSlot* fv = findVar(inst, name);

@@ -1402,10 +1402,13 @@ ExprPtr Parser::parseCallArgs(ExprPtr callee) {
     } else if (callee && callee->kind == ExprKind::VarRef) {
         call->callee = callee->name;
         call->loc = callee->loc;
+    } else if (callee) {
+        // 间接调用：任意表达式作为被调对象（函数指针数组元素等）
+        call->lhs = std::move(callee);
+        call->loc = call->lhs->loc;
     } else {
         Diag::error(loc, "cannot call this expression");
         ok_ = false;
-        // 尽量恢复
         while (!at(Tok::RParen) && !at(Tok::End)) parseExpr();
         if (at(Tok::RParen)) next();
         return nullptr;

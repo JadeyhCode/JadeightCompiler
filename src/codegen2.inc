@@ -952,7 +952,11 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
         popReg(4 + static_cast<int>(i), w);
     }
     // 目标地址（函数指针变量；按 varId 查当前帧偏移）
-    {
+    if (rc->fnPtrSlot < 0) {
+        // 目标来自 lhs 表达式（函数指针数组元素等）
+        emitExpr(e->lhs.get(), inst);
+        popReg(3, 8);
+    } else {
         auto it = inst->slots.find(rc->fnPtrSlot);
         if (it == inst->slots.end()) { Diag::error(e->loc, "internal: function pointer slot not found"); pushConst(8, 0); return; }
         loadSlot(3, 8, it->second.offset);
