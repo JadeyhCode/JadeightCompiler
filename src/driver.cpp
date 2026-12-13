@@ -164,7 +164,7 @@ static bool programHasStaticLocals(const Program* prog) {
 }
 
 // ---- 预处理：对象式宏 #define NAME value（token 级展开，字符串/注释里不受影响）----
-static bool preprocessMacros(std::vector<Token>& toks) {
+static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDir) {
     std::map<std::string, std::string> macros;
     std::vector<Token> out;
     std::function<void(const std::string&, std::vector<Token>&, int)> expand = [&](const std::string& text, std::vector<Token>& dst, int depth) {
@@ -180,7 +180,9 @@ static bool preprocessMacros(std::vector<Token>& toks) {
             dst.push_back(t);
         }
     };
-    for (auto& t : toks) {
+    std::function<bool(std::vector<Token>&, int)> processTokens = [&](std::vector<Token>& ts, int depth) -> bool {
+    for (auto& t : ts) {
+        if (t.kind == Tok::End) continue;   // 拼接时不能把内层的 End 带进来
         if (t.kind == Tok::Pragma) {
             std::string txt = t.text;
             size_t p = txt.find_first_not_of(" \t");
@@ -198,8 +200,24 @@ static bool preprocessMacros(std::vector<Token>& toks) {
                 continue;   // 宏定义行本身不进入语法
             }
             if (txt.rfind("include", 0) == 0) {
-                Diag::error(t.loc, "#include 暂不支持（J8 不是 C 前端）");
-                return false;
+                // #include "本地文件"：相对主输入目录读入并递归处理（系统头文件除外）
+                size_t q1 = txt.find('"');
+                size_t q2 = txt.rfind('"');
+                if (q1 == std::string::npos || q2 <= q1) {
+                    Diag::error(t.loc, "#include 仅支持 \"本地文件\"（系统头文件暂不支持）");
+                    return false;
+                }
+                if (depth > 16) { Diag::error(t.loc, "#include 嵌套过深"); return false; }
+                std::string inc = txt.substr(q1 + 1, q2 - q1 - 1);
+                std::string path = (!inc.empty() && inc[0] == '/') ? inc : (baseDir.empty() ? inc : baseDir + "/" + inc);
+                std::ifstream f(path, std::ios::binary);
+                if (!f) { Diag::error(t.loc, "无法打开 #include 文件: " + path); return false; }
+                std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                Lexer lx(src);
+                auto sub = lx.tokenize();
+                if (!lx.ok()) { Diag::error(t.loc, "#include 文件词法分析失败: " + path); return false; }
+                if (!processTokens(sub, depth + 1)) return false;   // 递归处理会直接写入 out
+                continue;
             }
             out.push_back(t);   // 其他 #pragma 等原样保留
             continue;
@@ -210,6 +228,10 @@ static bool preprocessMacros(std::vector<Token>& toks) {
         }
         out.push_back(t);
     }
+    return true;
+    };
+    if (!processTokens(toks, 0)) return false;
+    { Token end; end.kind = Tok::End; if (!out.empty()) end.loc = out.back().loc; out.push_back(end); }
     toks = std::move(out);
     if (std::getenv("J8C_DEBUG_MACRO")) {
         std::fprintf(stderr, "[macro] defined %zu:", macros.size());
@@ -334,7 +356,12 @@ int main(int argc, char* argv[]) {
         std::cerr << "j8c: 词法分析失败\n";
         return 1;
     }
-    if (!preprocessMacros(toks)) {
+    std::string baseDir;
+    {
+        const size_t sl = input.find_last_of('/');
+        if (sl != std::string::npos) baseDir = input.substr(0, sl);
+    }
+    if (!preprocessMacros(toks, baseDir)) {
         std::cerr << "j8c: 预处理失败\n";
         return 1;
     }
