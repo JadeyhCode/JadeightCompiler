@@ -34,6 +34,7 @@ enum class ExprKind {
     Cast,          // (T)expr
     Sizeof,        // sizeof(T) / sizeof(expr)
     New,           // new T[n]
+    Lambda,        // |a, b| expr  /  |a, b| { ... }（闭包，无捕获版先落地）
     Assign,        // =
     CompoundAssign,// += 等
     IncDec,        // ++/--
@@ -51,6 +52,11 @@ enum class BinaryOp {
     Comma,                        // 逗号运算符（a, b → b）
 };
 enum class AssignOp { Assign, Add, Sub, Mul, Div, Mod, Shl, Shr, And, Or, Xor };
+
+struct LambdaParam {
+    std::string name;
+    std::string typeName;   // 可空：由使用处的函数指针类型推断
+};
 
 struct Expr {
     ExprKind kind;
@@ -93,6 +99,14 @@ struct Expr {
 
     // 优化器用：若可求值，记录常量
     std::optional<ConstVal> constVal;
+
+    // Lambda：参数名（+可选类型名）；body 为表达式体，或 lambdaBody 为语句块体
+    std::vector<LambdaParam> lambdaParams;
+    std::string lambdaRetTypeName;
+    ExprPtr lambdaExpr;            // |x| expr 的表达式体
+    StmtPtr lambdaBody;            // |x| { ... } 的块体
+    // 语义分析后：合成的函数名（无捕获闭包 = 普通顶层函数）
+    std::string synthFnName;
 
     Expr(ExprKind k, const SourceLoc& l) : kind(k), loc(l) {}
 };
@@ -165,6 +179,10 @@ struct Param {
     std::string typeName;
     Type* type = nullptr;
     int offset = 0;            // 帧内参数偏移（语义/布局阶段）
+    // 函数指针参数（typedef 的函数指针类型）：签名随参数携带
+    bool isFnPtr = false;
+    std::string fnRetTypeName;
+    std::vector<std::string> fnParamTypeNames;
 };
 
 struct Field {

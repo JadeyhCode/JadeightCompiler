@@ -87,6 +87,14 @@ private:
     int anonFieldN_ = 0;                   // 匿名 union/struct 字段的合成类型计数
     // 函数指针 typedef：别名 -> (返回类型名, 参数类型名列表)
     std::map<std::string, std::pair<std::string, std::vector<std::string>>> fnPtrTypedefs_;
+public:
+    // 函数指针 typedef 的名字集合（语义层的 resolveType 用它把别名解析成 8 字节函数地址）
+    std::set<std::string> fnPtrNames() const {
+        std::set<std::string> r;
+        for (auto& kv : fnPtrTypedefs_) r.insert(kv.first);
+        return r;
+    }
+private:
     int pendingUnrollFactor_ = 0;
 
     // 已声明的类型名（struct/protocol/component）——用于 (T)expr 转型前瞻消歧，

@@ -132,6 +132,8 @@ public:
     // 查找
     Type* resolveType(const std::string& typeName, const std::map<std::string, Type*>* env = nullptr);
     FuncInstance* getInstance(const std::string& fnName, const std::map<std::string, Type*>& env);
+    // 闭包字面量 → 合成顶层函数，表达式重写为 FuncAddr；返回 false 表示报错
+    bool resolveLambda(Expr* e, FuncInstance* inst, const std::vector<Type*>& paramTypes, Type* retType);
     FuncSym* findFunc(const std::string& name);
     Decl* findImpl(const std::string& proto, const std::string& type);
     int sizeOf(Type* t);
@@ -161,6 +163,10 @@ private:
     VarSlot* findVar(FuncInstance* inst, const std::string& name);
     FuncInstance* cur_ = nullptr;
     int nextVarId_ = 1;
+    int lambdaN_ = 0;                     // 合成闭包函数计数
+public:
+    std::set<std::string> fnPtrTypeNames;  // 函数指针 typedef 别名（由 driver 从 Parser 复制）
+
 
     // 转换辅助
     Type* promoteBinary(Type* a, Type* b, const SourceLoc& loc, bool& ok);

@@ -230,6 +230,7 @@ Type* Sema::resolveType(const std::string& typeName, const std::map<std::string,
     if (typeName == "void") return Type::make(TypeKind::Void);
     if (typeName == "u8" || typeName == "bool" || typeName == "char") return Type::make(TypeKind::U8);
     if (typeName == "u16") return Type::make(TypeKind::U16);
+    if (fnPtrTypeNames.count(typeName)) return Type::makePtr(Type::make(TypeKind::Void));   // 函数指针别名
     if (typeName == "u32") return Type::make(TypeKind::U32);
     if (typeName == "u64") return Type::make(TypeKind::U64);
     if (typeName == "i8") return Type::make(TypeKind::I8);
@@ -809,6 +810,71 @@ bool Sema::checkConformance() {
 }
 
 // ==================== 实例构建 ====================
+// 类型 → 可被 resolveType 解析的类型名（闭包合成函数用）
+static std::string lambdaTyName(Type* t) {
+    if (!t) return "void";
+    switch (t->kind) {
+        case TypeKind::Void: return "void";
+        case TypeKind::U8: return "u8";
+        case TypeKind::U16: return "u16";
+        case TypeKind::U32: return "u32";
+        case TypeKind::U64: return "u64";
+        case TypeKind::I8: return "i8";
+        case TypeKind::I16: return "i16";
+        case TypeKind::I32: return "i32";
+        case TypeKind::I64: return "i64";
+        case TypeKind::F64: return "f64";
+        case TypeKind::Bool: return "bool";
+        case TypeKind::Char: return "char";
+        case TypeKind::Ptr: return "ptr";
+        case TypeKind::Struct: return t->name;
+        default: return "u64";
+    }
+}
+
+bool Sema::resolveLambda(Expr* e, FuncInstance* inst, const std::vector<Type*>& paramTypes, Type* retType) {
+    (void)inst;
+    if (!e || e->kind != ExprKind::Lambda) return true;
+    if (e->lambdaParams.size() != paramTypes.size()) {
+        Diag::error(e->loc, "闭包参数个数不匹配（期望 " + std::to_string(paramTypes.size()) +
+                                "，得到 " + std::to_string(e->lambdaParams.size()) + "）");
+        e->kind = ExprKind::NullLit;
+        return false;
+    }
+    auto d = std::make_unique<Decl>(DeclKind::Function, e->loc);
+    d->name = "__lambda_" + std::to_string(lambdaN_++);
+    d->retTypeName = lambdaTyName(retType);
+    for (size_t i = 0; i < paramTypes.size(); ++i) {
+        Param p;
+        p.name = e->lambdaParams[i].name;
+        p.typeName = lambdaTyName(paramTypes[i]);
+        d->params.push_back(p);
+    }
+    if (e->lambdaBody) {
+        d->body = std::move(e->lambdaBody);
+    } else {
+        auto blk = std::make_unique<Stmt>(StmtKind::Block, e->loc);
+        auto ret = std::make_unique<Stmt>(StmtKind::Return, e->loc);
+        ret->expr = std::move(e->lambdaExpr);
+        blk->body.push_back(std::move(ret));
+        d->body = std::move(blk);
+    }
+    Decl* dp = d.get();
+    prog_->decls.push_back(std::move(d));
+    FuncSym sym;
+    sym.name = dp->name;
+    sym.decl = dp;
+    functions[dp->name] = sym;
+    FuncInstance* fi = getInstance(dp->name, {});
+    if (!fi) return false;
+    auto it = std::find(instances.begin(), instances.end(), fi);
+    e->kind = ExprKind::FuncAddr;
+    e->fnIdx = static_cast<int>(it - instances.begin());
+    e->type = Type::makePtr(Type::make(TypeKind::Void));
+    e->synthFnName = dp->name;
+    return true;
+}
+
 FuncInstance* Sema::getInstance(const std::string& fnName, const std::map<std::string, Type*>& env) {
     FuncSym* sym = findFunc(fnName);
     if (!sym) return nullptr;
@@ -929,6 +995,19 @@ bool Sema::buildInstance(FuncSym* sym, const std::map<std::string, Type*>& env, 
         vs.isParam = true;
         vs.type = inst->paramTypes[i];
         vs.name = inst->paramNames[i];
+        // 函数指针参数：带上签名，函数体内 f(a,b) 可解析
+        if (i < d->params.size() && d->params[i].isFnPtr) {
+            vs.isFnPtr = true;
+            vs.fnRetType = resolveType(d->params[i].fnRetTypeName, &env);
+            vs.fnRetBytes = sizeOf(vs.fnRetType);
+            int ab2 = 0;
+            for (auto& ptn2 : d->params[i].fnParamTypeNames) {
+                Type* pt2 = resolveType(ptn2, &env);
+                vs.fnParamTypes.push_back(pt2);
+                ab2 += sizeOf(pt2);
+            }
+            vs.fnArgBytes = ab2;
+        }
         int id = nextVarId_++;
         inst->slots[id] = vs;
         inst->paramVarIds[inst->paramNames[i]] = id;
@@ -1298,6 +1377,12 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                     return false;
                 }
                 for (auto& fi : vd->fieldInits) checkExpr(fi.get(), inst);
+            } else if (vd->init && vd->isFnPtr && vd->init->kind == ExprKind::Lambda) {
+                // 闭包字面量：按声明的函数指针签名合成顶层函数
+                std::vector<Type*> pts;
+                for (auto& ptn : vd->fnParamTypeNames) pts.push_back(resolveType(ptn, &inst->typeEnv));
+                Type* rt = resolveType(vd->fnRetTypeName, &inst->typeEnv);
+                if (!resolveLambda(vd->init.get(), inst, pts, rt)) return false;
             } else if (vd->init) {
                 Type* it = checkExpr(vd->init.get(), inst);
                 if (!checkAssignable(t, it, s->loc)) {
@@ -1422,6 +1507,14 @@ bool Sema::checkAssignable(Type* dst, Type* src, const SourceLoc& loc) {
 Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
     if (!e) return Type::err();
     switch (e->kind) {
+        case ExprKind::FuncAddr:
+            // 已由 VarRef/闭包解析为函数地址：保留已推断的类型
+            if (e->type && e->type->kind == TypeKind::Err) e->type = Type::makePtr(Type::make(TypeKind::Void));
+            break;
+        case ExprKind::Lambda:
+            Diag::error(e->loc, "闭包字面量需要上下文类型（赋给函数指针变量或 typedef 的函数指针）");
+            e->type = Type::err();
+            break;
         case ExprKind::IntLit: {
             if (e->name == "neg") {
                 e->type = (e->intVal <= 0x7FFFFFFFULL) ? Type::make(TypeKind::I32)
@@ -1958,9 +2051,20 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
         return Type::err();
     }
     for (size_t i = 0; i < e->args.size(); ++i) {
+        // 闭包字面量作实参：从被调函数的函数指针参数取签名
+        if (e->args[i] && e->args[i]->kind == ExprKind::Lambda && callee->fn && i < callee->fn->params.size()) {
+            const Param& cp = callee->fn->params[i];
+            if (cp.isFnPtr) {
+                std::vector<Type*> pts;
+                for (auto& ptn : cp.fnParamTypeNames) pts.push_back(resolveType(ptn, &callee->typeEnv));
+                Type* rt = resolveType(cp.fnRetTypeName, &callee->typeEnv);
+                if (!resolveLambda(e->args[i].get(), inst, pts, rt)) return Type::err();
+            }
+        }
         Type* at = checkExpr(e->args[i].get(), inst);
         if (i < fixedN && !checkAssignable(callee->paramTypes[i], at, e->loc)) {
-            Diag::error(e->loc, "argument " + std::to_string(i) + " type mismatch for '" + name + "'");
+            Diag::error(e->loc, "argument " + std::to_string(i) + " type mismatch for '" + name +
+                                    "' (期望 " + callee->paramTypes[i]->str() + "，得到 " + (at ? at->str() : "?") + ")");
         }
         if (i >= fixedN && at && !at->isNumeric() && at->kind != TypeKind::Ptr &&
             at->kind != TypeKind::Bool && at->kind != TypeKind::Char) {

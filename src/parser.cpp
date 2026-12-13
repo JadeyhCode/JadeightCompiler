@@ -167,12 +167,24 @@ bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVari
                 if (!parseTypeName(tn, t)) return false;
                 if (at(Tok::Star)) return false;
                 p.typeName = tn;
+                auto fpt = fnPtrTypedefs_.find(tn);
+                if (fpt != fnPtrTypedefs_.end()) {
+                    p.isFnPtr = true;
+                    p.fnRetTypeName = fpt->second.first;
+                    p.fnParamTypeNames = fpt->second.second;
+                }
                 if (at(Tok::Ident)) p.name = next().text;
                 else { Diag::error(peek().loc, "expected parameter name"); ok_ = false; return false; }
             } else if (at(Tok::Ident) && peek(1).kind == Tok::Ident) {
                 // C 风格泛型/结构体参数: T a  或  Shape s（类型名是标识符）
                 p.typeName = next().text;
                 p.name = next().text;
+                auto fpt2 = fnPtrTypedefs_.find(p.typeName);
+                if (fpt2 != fnPtrTypedefs_.end()) {
+                    p.isFnPtr = true;
+                    p.fnRetTypeName = fpt2->second.first;
+                    p.fnParamTypeNames = fpt2->second.second;
+                }
             } else if (at(Tok::Ident) && at(Tok::Colon, 1)) {
                 p.name = next().text;
                 next(); // ':'
@@ -1462,6 +1474,30 @@ ExprPtr Parser::parseSizeof() {
 
 ExprPtr Parser::parsePrimary() {
     const Token& t = peek();
+    // 闭包字面量：|a, b| expr  或  |u32 a, u32 b| { ... }
+    if (t.kind == Tok::Pipe) {
+        auto e = std::make_unique<Expr>(ExprKind::Lambda, t.loc);
+        next();   // |
+        while (!at(Tok::Pipe) && !at(Tok::End)) {
+            LambdaParam lp;
+            if (isTypeToken(peek()) && at(Tok::Ident, 1)) {
+                std::string tn; Type* tp = nullptr;
+                if (!parseTypeName(tn, tp)) { ok_ = false; return e; }
+                lp.typeName = tn;
+            }
+            if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected lambda parameter name"); ok_ = false; return e; }
+            lp.name = next().text;
+            e->lambdaParams.push_back(lp);
+            if (!accept(Tok::Comma)) break;
+        }
+        if (!expect(Tok::Pipe, "'|'")) { ok_ = false; return e; }
+        if (at(Tok::LBrace)) {
+            e->lambdaBody = parseBlock();
+        } else {
+            e->lambdaExpr = parseExpr();
+        }
+        return e;
+    }
     switch (t.kind) {
         case Tok::Int: {
             next();
