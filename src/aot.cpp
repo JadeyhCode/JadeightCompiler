@@ -138,9 +138,25 @@ public:
     // 标量签名：ret/arg ≤ 8 字节、参数/返回区不被取地址 → 可以走寄存器 ABI
     void planRegAbi() {
         regAbi_.clear();
+        // 被 FUNC_ADDR 取址的函数必须用帧 ABI（间接调用按 @j8fN 派发）
+        for (auto& ff : img_.funcs) {
+            for (uint32_t at = ff.offset; at < ff.offset + ff.size;) {
+                const uint8_t* q = img_.code.data() + at;
+                const uint32_t len = instrLen(q);
+                if (q[0] == OP_FUNC_ADDR) addrTaken_.insert(static_cast<int>(rdLE16(q + 1)));
+                if (len == 0) break;
+                at += len;
+            }
+        }
+        if (std::getenv("J8C_AOT_DBG_ADDR")) {
+            std::fprintf(stderr, "[aot] addrTaken:");
+            for (int i : addrTaken_) std::fprintf(stderr, " %d", i);
+            std::fprintf(stderr, "\n");
+        }
         for (size_t fi = 0; fi < img_.funcs.size(); ++fi) {
             const ModuleFunc& f = img_.funcs[fi];
             if (fi == img_.entryFunc) continue;   // 入口由运行时按帧 ABI 调用
+            if (addrTaken_.count(static_cast<int>(fi))) continue;   // 取址函数：帧 ABI
             const long hdr = static_cast<long>(f.argSize) + f.retSize;
             if (f.argSize > 8 || f.retSize > 8 || f.argSize % 4 != 0) continue;
             bool ok = true;
@@ -188,6 +204,7 @@ private:
     std::set<int> usedRegs_;                 // 本函数实际用到的 VM 寄存器（裁剪 CALL/RET 同步）
     std::set<int> regDecls_;                 // 本函数体引用到的寄存器（要发 alloca）
     std::set<int> regAbi_;                   // 标量签名函数：寄存器传参 ABI（i64 @j8rN(i64)）
+    std::set<int> addrTaken_;                // 被 FUNC_ADDR 取址（必须帧 ABI 以便间接派发）
     std::map<int, std::set<int>> liveIn_;    // 函数 → 进入时可能需要读的 VM 寄存器
     bool curRa_ = false;                     // 当前函数是否走寄存器 ABI
     std::map<int, std::map<long, int>> paramW_;   // 函数 → (参数偏移 → 宽度)
@@ -337,6 +354,7 @@ private:
             case OP_LEA: return 8;
             case OP_GET_ADDRS: return 32;
             case OP_GET_SYSTEM: return 8;
+            case OP_FUNC_ADDR: return 8;
             case OP_BRANCH: return -1;
             default: return 0;
         }
@@ -412,7 +430,7 @@ private:
                 term = true;
             } else if (op == OP_RET || op == OP_HALT || op == OP_TRAP) {
                 term = true;
-            } else if (op == OP_CALL) {
+            } else if (op == OP_CALL || op == OP_CALL_IND) {
                 if (!pushState(next, s)) return false;
                 term = true;
             } else if (op == OP_STACK_INIT || op == OP_SCOPE_PUSH) {
@@ -426,7 +444,7 @@ private:
                 if (s.sp > frameBytes_) frameBytes_ = s.sp;
                 if (!pushState(next, s)) return false;
                 term = true;
-            } else if (op == OP_CALL_IND || op == OP_JMP_IND || op == OP_FUNC_ADDR ||
+            } else if (op == OP_JMP_IND ||
                        op == OP_JIT_SUBMIT || op == OP_JIT_COMPILE || op == OP_CALL_NATIVE ||
                        op == OP_DL_REG || op == OP_DL_CALL || op == OP_TRY_BEGIN || op == OP_THROW ||
                        op == OP_TRY_END) {
@@ -731,6 +749,74 @@ private:
             case OP_NOP: return false;
             case OP_HALT: fn_ << (curRa_ ? "  ret i64 0\n" : "  ret void\n"); return true;
             case OP_TRAP: fn_ << "  call void @abort()\n  unreachable\n"; return true;
+            case OP_FUNC_ADDR: {
+                const uint16_t idx = rdLE16(p + 1);
+                const uint64_t eoff = idx < img_.funcs.size() ? img_.funcs[idx].entry : 0;
+                const std::string cb = tmpAssign("ptrtoint ptr @j8_code to i64");
+                const std::string v = tmp();
+                fn_ << "  " << v << " = add i64 " << cb << ", " << eoff << "\n";
+                pushTyped(sp, TD_U64, v);
+                return false;
+            }
+            case OP_CALL_IND: {
+                const uint8_t reg = p[1] & 0x0F;
+                const uint32_t argOff = rdLE32(p + 2);
+                const uint32_t retOff = rdLE32(p + 6);
+                const std::string tgt = tmp();
+                fn_ << "  " << tgt << " = load i64, ptr %reg" << static_cast<int>(reg) << ", align 1\n";
+                const std::string cb = tmpAssign("ptrtoint ptr @j8_code to i64");
+                const std::string off = tmp();
+                fn_ << "  " << off << " = sub i64 " << tgt << ", " << cb << "\n";
+                long maxWin = 0;
+                for (auto& ff : img_.funcs)
+                    maxWin = std::max<long>(maxWin, static_cast<long>(argOff) + static_cast<long>(ff.argSize) + static_cast<long>(ff.retSize));
+                auto syncWin = [&](bool toFrame) {
+                    for (long o = sp; o < sp + maxWin; ++o) {
+                        auto it = slotPtr_.find(o);
+                        if (it == slotPtr_.end()) continue;
+                        const std::string pp = gep(o);
+                        const std::string vv = tmp();
+                        if (toFrame) {
+                            fn_ << "  " << vv << " = load i64, ptr " << it->second << ", align 1\n";
+                            fn_ << "  store i64 " << vv << ", ptr " << pp << ", align 1\n";
+                        } else {
+                            fn_ << "  " << vv << " = load i64, ptr " << pp << ", align 1\n";
+                            fn_ << "  store i64 " << vv << ", ptr " << it->second << ", align 1\n";
+                        }
+                    }
+                };
+                syncWin(true);
+                if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
+                    fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
+                }
+                const std::string in = gep(sp);
+                const std::string out = gep(sp + static_cast<long>(retOff));
+                const std::string bad = "Lcidbad" + std::to_string(at) + "x";
+                const std::string done = "Lciddone" + std::to_string(at) + "x";
+                std::vector<size_t> cands;
+                for (size_t k = 0; k < img_.funcs.size(); ++k)
+                    if (!(regAbi_.count(static_cast<int>(k)) && regAbiEnabled())) cands.push_back(k);
+                fn_ << "  switch i64 " << off << ", label %" << bad << " [\n";
+                for (size_t k : cands)
+                    fn_ << "    i64 " << img_.funcs[k].entry << ", label %Lcid" << at << "_" << k << "\n";
+                fn_ << "  ]\n";
+                for (size_t k : cands) {
+                    fn_ << "Lcid" << at << "_" << k << ":\n";
+                    fn_ << "  call void @j8f" << k << "(ptr " << in << ", ptr " << out << ")\n";
+                    fn_ << "  br label %" << done << "\n";
+                }
+                fn_ << bad << ":\n  call void @abort()\n  unreachable\n";
+                fn_ << done << ":\n";
+                if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
+                    const std::string v = tmp();
+                    fn_ << "  " << v << " = load i64, ptr %gr" << r << ", align 1\n";
+                    fn_ << "  store i64 " << v << ", ptr %reg" << r << ", align 1\n";
+                }
+                syncWin(false);
+                return false;
+            }
             case OP_JMP: {
                 const uint32_t target = img_.funcs[curFn_].offset + rdLE32(p + 1);
                 fn_ << "  br label %L" << (target - img_.funcs[curFn_].offset) << "\n";
