@@ -97,14 +97,17 @@ public:
             const long hdr = static_cast<long>(f.argSize) + f.retSize;
             if (f.argSize > 8 || f.retSize > 8 || f.argSize % 4 != 0) continue;
             bool ok = true;
+            bool hasCall = false;   // 寄存器 ABI 只对「有调用的函数」有意义（省调用协议）
             for (uint32_t at = f.offset; at < f.offset + f.size;) {
                 const uint8_t* q = img_.code.data() + at;
                 const uint32_t len = instrLen(q);
+                if (q[0] == OP_CALL) hasCall = true;
                 if ((q[0] == OP_LOAD || q[0] == OP_STORE) && q[3] == 1 &&
                     static_cast<long>(rdLE32(q + 4)) < hdr) { ok = false; break; }
                 if (q[0] == OP_LEA && static_cast<long>(rdLE32(q + 2)) < hdr) { ok = false; break; }
                 at += len;
             }
+            if (!hasCall) ok = false;
             if (ok) {
                 regAbi_.insert(static_cast<int>(fi));
                 auto& pw = paramW_[static_cast<int>(fi)];
