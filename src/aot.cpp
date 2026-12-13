@@ -1219,11 +1219,12 @@ private:
                 return false;
             }
             case OP_GET_ADDRS: {
+                // 与 VM L_GET_ADDRS 的压栈顺序一致：base, &sizeField, &Thread, mgr
                 const std::string base = tmpAssign("ptrtoint ptr @j8_code to i64");
                 const std::string thr = tmpAssign("ptrtoint ptr @j8_thread to i64");
                 pushTyped(sp, TD_U64, base);
-                pushTyped(sp + 8, TD_U64, thr);
-                pushTyped(sp + 16, TD_U64, std::to_string(0));
+                pushTyped(sp + 8, TD_U64, std::to_string(0));
+                pushTyped(sp + 16, TD_U64, thr);
                 pushTyped(sp + 24, TD_U64, std::to_string(0));
                 return false;
             }

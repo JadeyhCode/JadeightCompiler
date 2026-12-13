@@ -1,0 +1,30 @@
+// t26: static 局部变量 + 全局变量（解释器/JIT/AOT 三后端）
+u32 gcount = 0;
+u32 gtab[4];
+char gmsg[8] = "hi";
+
+u32 tick() {
+    static u32 n = 0;
+    n++;
+    gcount = gcount + 1;
+    gtab[0] = n;
+    return n;
+}
+
+u32 counter() {
+    static u32 c = 100;
+    c = c + 10;
+    return c;
+}
+
+void main() {
+    print(tick());
+    print(tick());
+    print(tick());
+    print(gcount);
+    print(gtab[0]);
+    print(counter());
+    print(counter());
+    print(gmsg[0]);
+    print(gmsg);
+}
