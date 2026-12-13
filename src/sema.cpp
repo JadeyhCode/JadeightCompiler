@@ -1270,7 +1270,10 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                 case BinaryOp::Eq: case BinaryOp::Ne: {
                     bool num = lt->isNumeric() && rt->isNumeric();
                     bool ptr = lt->kind == TypeKind::Ptr && rt->kind == TypeKind::Ptr;
-                    if (num || ptr) e->type = Type::make(TypeKind::Bool);
+                    // C 风格：指针与整数（如 NULL/0）可以比较
+                    bool ptrNum = (lt->kind == TypeKind::Ptr && rt->isNumeric()) ||
+                                  (rt->kind == TypeKind::Ptr && lt->isNumeric());
+                    if (num || ptr || ptrNum) e->type = Type::make(TypeKind::Bool);
                     else {
                         Diag::error(e->loc, "cannot compare '" + lt->str() + "' and '" + rt->str() + "'");
                         e->type = Type::err();
@@ -1845,7 +1848,7 @@ Type* Sema::checkBuiltin(Expr* e, FuncInstance* inst, const std::string& name) {
         if (d->kind != TypeKind::Ptr || s->kind != TypeKind::Ptr) {
             Diag::error(e->loc, "memcpy expects pointer arguments");
         }
-        e->type = Type::make(TypeKind::Void);
+        e->type = d->kind == TypeKind::Ptr ? d : Type::makePtr(Type::make(TypeKind::Void));  // C 语义：返回目标指针
         return e->type;
     }
     if (name == "free") {

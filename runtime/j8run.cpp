@@ -52,13 +52,15 @@ static vector<vector<ffi_type*>> g_argTypeSets;  // 保持 arg_types 数组存�
 static vector<void*> g_handles;  // dlopen 句柄保持存活
 
 static ffi_type* ffiType(const string& t) {
-    if (t == "u8" || t == "i8") return &ffi_type_uint8;
-    if (t == "u16" || t == "i16") return &ffi_type_uint16;
-    if (t == "u32" || t == "i32") return &ffi_type_uint32;
-    if (t == "u64" || t == "i64") return &ffi_type_uint64;
-    if (t == "f32") return &ffi_type_float;
-    if (t == "f64") return &ffi_type_double;
-    if (t == "ptr" || t == "void") return &ffi_type_pointer;
+    if (t == "u8" || t == "i8" || t == "char" || t == "signed char" || t == "bool") return &ffi_type_uint8;
+    if (t == "u16" || t == "i16" || t == "short" || t == "unsigned short") return &ffi_type_uint16;
+    if (t == "u32" || t == "i32" || t == "int" || t == "unsigned" || t == "unsigned int") return &ffi_type_uint32;
+    if (t == "u64" || t == "i64" || t == "long" || t == "size_t" || t == "uint64_t" || t == "int64_t")
+        return &ffi_type_uint64;
+    if (t == "long long" || t == "unsigned long long") return &ffi_type_uint64;
+    if (t == "f32" || t == "float") return &ffi_type_float;
+    if (t == "f64" || t == "double") return &ffi_type_double;
+    if (t == "ptr" || t == "void" || t == "void*" || t == "ptr*") return &ffi_type_pointer;
     return nullptr;
 }
 

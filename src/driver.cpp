@@ -229,6 +229,25 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                              "typedef unsigned long long size_t;\n"
                              "typedef long long ptrdiff_t;\n"
                              "#define NULL 0\n#define offsetof(T, m) 0\n"},
+                            {"stdlib.h",
+                             "extern ptr malloc(u64 size);\n"
+                             "extern ptr calloc(u64 n, u64 size);\n"
+                             "extern ptr realloc(ptr p, u64 size);\n"
+                             "extern void free(u64 p);\n"
+                             "extern int abs(int x);\n"
+                             "extern long labs(long x);\n"
+                             "extern int atoi(ptr s);\n"
+                             "extern void exit(int code);\n"},
+                            {"string.h",
+                             "extern u64 strlen(ptr s);\n"
+                             "extern u64 strnlen(ptr s, u64 n);\n"
+                             "extern ptr memcpy(ptr d, ptr s, u64 n);\n"
+                             "extern ptr memmove(ptr d, ptr s, u64 n);\n"
+                             "extern ptr memset(ptr d, int c, u64 n);\n"
+                             "extern int strcmp(ptr a, ptr b);\n"
+                             "extern int strncmp(ptr a, ptr b, u64 n);\n"
+                             "extern int memcmp(ptr a, ptr b, u64 n);\n"
+                             "extern ptr strcpy(ptr d, ptr s);\n"},
                             {"limits.h",
                              "#define CHAR_BIT 8\n#define INT_MAX 2147483647\n"
                              "#define INT_MIN (-2147483647-1)\n#define UINT_MAX 4294967295\n"

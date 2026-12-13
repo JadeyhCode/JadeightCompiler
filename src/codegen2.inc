@@ -1588,6 +1588,7 @@ void CodeGen::externMemcpy(Expr* e, FuncInstance* inst) {
     ins(OP_STACK_MOVE, "24");
     em_.popD(24);
     ins(OP_SCOPE_POP);
+    pushReg(4, 8);      // C 语义：memcpy 返回目标指针（第一个实参）
 }
 
 void CodeGen::externFree(Expr* e, FuncInstance* inst) {
