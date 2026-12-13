@@ -138,6 +138,33 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
             break;
         }
         case ExprKind::FuncAddr: {
+            if (!e->closureCaps.empty()) {
+                // 捕获闭包作为表达式值（实参）：建 env 填捕获值，压函数地址，env 交给 R7
+                const auto& caps = e->closureCaps;
+                const int envBytes = static_cast<int>(caps.size()) * 8;
+                const int envSlot = tempOffset(inst, 2);
+                ins(OP_NEW_ARRAY, std::to_string(envBytes) + " " + std::to_string(envSlot), "closure env");
+                for (auto& c : caps) {
+                    Expr vr(ExprKind::VarRef, e->loc);
+                    vr.name = c.outerName;
+                    VarSlot* ov = nullptr;
+                    for (auto& [sid3, sl3] : inst->slots)
+                        if (sl3.name == c.outerName) { ov = &sl3; break; }
+                    vr.type = ov ? ov->type : nullptr;
+                    const int w = c.width;
+                    emitExpr(&vr, inst);
+                    popReg(2, w);
+                    loadSlot(1, 8, envSlot);
+                    pushReg(1, 8);
+                    pushConst(8, static_cast<uint64_t>(c.off));
+                    insT(OP_ADD, TD_PTR);
+                    popReg(1, 8);
+                    const int ptrSlot2 = tempOffset(inst, 3);
+                    storeSlot(1, 8, ptrSlot2);
+                    storePtr(2, w, ptrSlot2);
+                }
+                loadSlot(7, 8, envSlot);        // 被调方在调用函数指针前不需要再看 R7，直接读它
+            }
             ins(OP_FUNC_ADDR, std::to_string(e->fnIdx));
             em_.pushD(8);
             break;

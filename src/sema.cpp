@@ -2171,6 +2171,11 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
                 for (auto& ptn : cp.fnParamTypeNames) pts.push_back(resolveType(ptn, &callee->typeEnv));
                 Type* rt = resolveType(cp.fnRetTypeName, &callee->typeEnv);
                 if (!resolveLambda(e->args[i].get(), inst, pts, rt)) return Type::err();
+                if (!e->args[i]->closureCaps.empty()) {
+                    Diag::error(e->args[i]->loc,
+                                "带捕获的闭包暂不能直接作为实参：先赋给函数指针变量再传入"
+                                "（实参路径的 env 传递尚未接入，避免静默取错值）");
+                }
             }
         }
         Type* at = checkExpr(e->args[i].get(), inst);

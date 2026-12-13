@@ -1,0 +1,25 @@
+// t42: LINQ 风格算子（<linq.h>：map / filter / reduce，闭包作回调）
+#include <linq.h>
+
+void main() {
+    int src[5] = {1, 2, 3, 4, 5};
+    int dst[5];
+    int evens[5];
+
+    u32 n = map_i32(src, 5, dst, |x| x * 10);
+    print(n);
+    for (u32 i = 0; i < n; i++) print(dst[i]);
+
+    u32 k = filter_i32(src, 5, evens, |x| x % 2 == 0);
+    print(k);
+    for (u32 i = 0; i < k; i++) print(evens[i]);
+
+    print(reduce_i32(src, 5, 0, |acc, x| acc + x));
+    print(reduce_i32(src, 5, 100, |acc, x| acc * 2 + x));
+
+    u64 big[3] = {10, 20, 30};
+    u64 obig[3];
+    map_u64(big, 3, obig, |x| x + 1);
+    print(obig[0]);
+    print(obig[2]);
+}
