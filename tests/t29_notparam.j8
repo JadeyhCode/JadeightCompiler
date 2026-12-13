@@ -15,7 +15,16 @@ int count(int x) {
     return i;
 }
 
+int postinc_test() {
+    int c = 0;
+    int a = c++;
+    int b = c++;
+    return a * 100 + b * 10 + c;
+}
+
 void main() {
+    printf("%d\n", postinc_test());
+
     printf("%d\n", !0);
     printf("%d\n", !5);
     struct N a;

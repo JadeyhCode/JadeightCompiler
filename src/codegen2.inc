@@ -894,6 +894,7 @@ void CodeGen::emitIncDec(Expr* e, FuncInstance* inst) {
     int w = typeWidth(t);
     if (w <= 0) w = 8;
     loadPtr(0, w, tempOffset(inst, 0));     // R0 = old
+    storeSlot(0, w, tempOffset(inst, 1));   // 旧值存 temp1（post 需要，ADD 会覆盖 R0）
     pushReg(0, w);                          // [old]
     pushConst(w, 1);
     if (inc) insT(OP_ADD, kAdd(vmNum(t))); else insT(OP_SUB, kSub(vmNum(t)));   // [new]
@@ -902,7 +903,8 @@ void CodeGen::emitIncDec(Expr* e, FuncInstance* inst) {
     if (pre) {
         pushReg(1, w);
     } else {
-        pushReg(0, w);                      // R0 仍是 old
+        loadSlot(2, w, tempOffset(inst, 1));   // 后置：旧值
+        pushReg(2, w);
     }
 }
 
