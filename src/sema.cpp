@@ -187,6 +187,10 @@ int Sema::structSize(Decl* d) {
     for (auto& f : d->fields) {
         Type* ft = resolveType(f.typeName);
         const int fs = sizeOf(ft);
+        if (f.bitWidth > 0 && f.bitWidth > fs * 8) {
+            Diag::error(d->loc, "bitfield width " + std::to_string(f.bitWidth) +
+                                " exceeds type size for '" + f.name + "'");
+        }
         if (d->isUnion) {
             f.offset = 0;                       // union：所有成员共享偏移 0
             maxSz = std::max(maxSz, fs);

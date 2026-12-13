@@ -219,7 +219,8 @@ private:
     std::vector<std::pair<std::string, std::string>> loopStack_;
     std::map<std::string, std::string> gotoLabels_;   // C 标签 → 字节码标签
     std::set<std::string> definedLabels_;
-    void collectLabels(Stmt* s, FuncInstance* inst);  // break, continue
+    void collectLabels(Stmt* s, FuncInstance* inst);
+    int bitWidthOfMember(Expr* e);  // break, continue
 };
 
 } // namespace j8

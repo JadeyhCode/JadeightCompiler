@@ -74,6 +74,10 @@ bool Parser::parseFieldList(std::vector<Field>& out) {
         Field f;
         f.typeName = tn;
         f.name = next().text;
+        if (accept(Tok::Colon)) {   // 位域 u32 a : 4
+            if (!at(Tok::Int)) { Diag::error(peek().loc, "expected bit width"); ok_ = false; return false; }
+            f.bitWidth = static_cast<int>(next().intVal);
+        }
         while (accept(Tok::Semicolon)) {}
         out.push_back(f);
     }

@@ -662,6 +662,19 @@ void CodeGen::coerceOnStack(Type* from, Type* to, FuncInstance* inst) {
 }
 
 // ---------------- 赋值 / 复合赋值 / ++-- ----------------
+int CodeGen::bitWidthOfMember(Expr* e) {
+    if (!e || e->kind != ExprKind::Member || e->compIdx >= 0) return 0;
+    Type* base = e->lhs ? e->lhs->type : nullptr;
+    if (!base) return 0;
+    if (base->kind == TypeKind::Ptr && base->pointee) base = base->pointee;
+    if (base->kind != TypeKind::Struct) return 0;
+    Decl* sd = sema_->structs[base->name];
+    if (!sd) return 0;
+    for (auto& f : sd->fields)
+        if (f.name == e->name) return f.bitWidth;
+    return 0;
+}
+
 void CodeGen::emitAssign(Expr* e, FuncInstance* inst) {
     Type* t = e->type;
     // 标量局部变量直接 STORE mode0：
@@ -717,6 +730,13 @@ void CodeGen::emitAssign(Expr* e, FuncInstance* inst) {
     }
     int w = typeWidth(t);
     if (w <= 0) w = 8;
+    {   // 位域写入：值先与掩码按位与
+        const int bw = bitWidthOfMember(e->lhs.get());
+        if (bw > 0 && bw < 64) {
+            pushConst(w, (1ull << bw) - 1);
+            insT(OP_AND, w == 8 ? TD_U64 : TD_U32);
+        }
+    }
     popReg(0, w);                               // value
     popReg(1, 8);                               // addr
     storeSlot(1, 8, tempOffset(inst, 0));
