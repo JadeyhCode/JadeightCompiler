@@ -1,0 +1,22 @@
+// t41: 闭包捕获（env 传参）—— 按值捕获、捕获后外层修改不影响已建闭包、块体闭包
+typedef int (*Op)(int);
+
+void main() {
+    int delta = 10;
+    Op f = |x| x + delta;
+    print(f(5));
+    delta = 20;              // 按值捕获：f 仍用建立时的 10
+    print(f(5));
+
+    int base = 100;
+    Op g = |x| x * 2 + base;
+    print(g(3));
+
+    Op h = |x| { int t = x + 1; return t * delta; };
+    print(h(1));
+
+    int k = 3;
+    Op mul2 = |x| x * k;
+    k = 7;
+    print(mul2(5));
+}

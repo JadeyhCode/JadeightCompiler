@@ -832,6 +832,65 @@ static std::string lambdaTyName(Type* t) {
     }
 }
 
+// ---- 闭包捕获：收集/改写 AST 里的 VarRef（含嵌套 lambda 体内） ----
+static void collectRefsS(Stmt* s, std::set<std::string>& out);
+static void rewriteRefsS(Stmt* s, const std::map<std::string, std::string>& ren);
+static void collectRefsE(Expr* e, std::set<std::string>& out) {
+    if (!e) return;
+    if (e->kind == ExprKind::VarRef) out.insert(e->name);
+    collectRefsE(e->lhs.get(), out);
+    collectRefsE(e->rhs.get(), out);
+    collectRefsE(e->cond.get(), out);
+    collectRefsE(e->thenExpr.get(), out);
+    collectRefsE(e->elseExpr.get(), out);
+    for (auto& a : e->args) collectRefsE(a.get(), out);
+    collectRefsE(e->lambdaExpr.get(), out);
+    if (e->lambdaBody) collectRefsS(e->lambdaBody.get(), out);
+}
+static void collectRefsS(Stmt* s, std::set<std::string>& out) {
+    if (!s) return;
+    collectRefsE(s->cond.get(), out);
+    collectRefsE(s->init.get(), out);
+    collectRefsE(s->step.get(), out);
+    collectRefsE(s->expr.get(), out);
+    if (s->varDecl) collectRefsE(s->varDecl->init.get(), out);
+    if (s->forVar) collectRefsE(s->forVar->init.get(), out);
+    for (auto& b : s->body) collectRefsS(b.get(), out);
+    if (s->single) collectRefsS(s->single.get(), out);
+    for (auto& c : s->cases) collectRefsS(c.body.get(), out);
+    if (s->defaultBody) collectRefsS(s->defaultBody.get(), out);
+    if (s->catchBody) collectRefsS(s->catchBody.get(), out);
+}
+static void rewriteRefsE(Expr* e, const std::map<std::string, std::string>& ren) {
+    if (!e) return;
+    if (e->kind == ExprKind::VarRef) {
+        auto it = ren.find(e->name);
+        if (it != ren.end()) e->name = it->second;
+    }
+    rewriteRefsE(e->lhs.get(), ren);
+    rewriteRefsE(e->rhs.get(), ren);
+    rewriteRefsE(e->cond.get(), ren);
+    rewriteRefsE(e->thenExpr.get(), ren);
+    rewriteRefsE(e->elseExpr.get(), ren);
+    for (auto& a : e->args) rewriteRefsE(a.get(), ren);
+    rewriteRefsE(e->lambdaExpr.get(), ren);
+    if (e->lambdaBody) rewriteRefsS(e->lambdaBody.get(), ren);
+}
+static void rewriteRefsS(Stmt* s, const std::map<std::string, std::string>& ren) {
+    if (!s) return;
+    rewriteRefsE(s->cond.get(), ren);
+    rewriteRefsE(s->init.get(), ren);
+    rewriteRefsE(s->step.get(), ren);
+    rewriteRefsE(s->expr.get(), ren);
+    if (s->varDecl) rewriteRefsE(s->varDecl->init.get(), ren);
+    if (s->forVar) rewriteRefsE(s->forVar->init.get(), ren);
+    for (auto& b : s->body) rewriteRefsS(b.get(), ren);
+    if (s->single) rewriteRefsS(s->single.get(), ren);
+    for (auto& c : s->cases) rewriteRefsS(c.body.get(), ren);
+    if (s->defaultBody) rewriteRefsS(s->defaultBody.get(), ren);
+    if (s->catchBody) rewriteRefsS(s->catchBody.get(), ren);
+}
+
 bool Sema::resolveLambda(Expr* e, FuncInstance* inst, const std::vector<Type*>& paramTypes, Type* retType) {
     (void)inst;
     if (!e || e->kind != ExprKind::Lambda) return true;
@@ -841,6 +900,39 @@ bool Sema::resolveLambda(Expr* e, FuncInstance* inst, const std::vector<Type*>& 
         e->kind = ExprKind::NullLit;
         return false;
     }
+    // 收集捕获：lambda 体里引用、且能在外层函数里解析到的非参数变量 → 按值拷进 env
+    std::set<std::string> refs;
+    if (e->lambdaExpr) collectRefsE(e->lambdaExpr.get(), refs);
+    if (e->lambdaBody) collectRefsS(e->lambdaBody.get(), refs);
+    std::set<std::string> paramNames;
+    for (auto& lp : e->lambdaParams) paramNames.insert(lp.name);
+    std::map<std::string, std::string> ren;
+    std::vector<Capture> caps;
+    int envOff = 0;
+    for (auto& nm : refs) {
+        if (paramNames.count(nm)) continue;
+        VarSlot* ov = findVar(inst, nm);
+        if (!ov) continue;                       // 全局/函数名：lambda 内可直接解析
+        if (ov->isArray || (ov->type && ov->type->isStruct())) {
+            Diag::error(e->loc, "闭包暂不支持按值捕获数组/结构体变量 '" + nm + "'");
+            continue;
+        }
+        Capture c;
+        c.outerName = nm;
+        c.typeName = lambdaTyName(ov->type);
+        c.off = envOff;
+        c.width = ov->width;
+        if (c.width != 1 && c.width != 2 && c.width != 4 && c.width != 8) c.width = 8;
+        envOff += 8;
+        caps.push_back(c);
+        ren[nm] = "__cap_" + nm;
+    }
+    if (!caps.empty()) {
+        if (e->lambdaExpr) rewriteRefsE(e->lambdaExpr.get(), ren);
+        if (e->lambdaBody) rewriteRefsS(e->lambdaBody.get(), ren);
+        e->closureCaps = caps;
+    }
+
     auto d = std::make_unique<Decl>(DeclKind::Function, e->loc);
     d->name = "__lambda_" + std::to_string(lambdaN_++);
     d->retTypeName = lambdaTyName(retType);
@@ -858,6 +950,21 @@ bool Sema::resolveLambda(Expr* e, FuncInstance* inst, const std::vector<Type*>& 
         ret->expr = std::move(e->lambdaExpr);
         blk->body.push_back(std::move(ret));
         d->body = std::move(blk);
+    }
+    if (!caps.empty()) {
+        d->closureCaps = caps;
+        Stmt* body = d->body.get();
+        if (body && body->kind == StmtKind::Block) {
+            std::vector<StmtPtr> pre;
+            for (auto& c : caps) {
+                auto st = std::make_unique<Stmt>(StmtKind::VarDecl, e->loc);
+                st->varDecl = std::make_unique<VarDeclStmt>();
+                st->varDecl->typeName = c.typeName;
+                st->varDecl->name = "__cap_" + c.outerName;
+                pre.push_back(std::move(st));
+            }
+            for (auto& pv : pre) body->body.insert(body->body.begin(), std::move(pv));
+        }
     }
     Decl* dp = d.get();
     prog_->decls.push_back(std::move(d));
@@ -1383,6 +1490,10 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                 for (auto& ptn : vd->fnParamTypeNames) pts.push_back(resolveType(ptn, &inst->typeEnv));
                 Type* rt = resolveType(vd->fnRetTypeName, &inst->typeEnv);
                 if (!resolveLambda(vd->init.get(), inst, pts, rt)) return false;
+                if (!vd->init->closureCaps.empty()) {
+                    inst->slots[id].width = 16;
+                    inst->slots[id].isClosure = true;
+                }
             } else if (vd->init) {
                 Type* it = checkExpr(vd->init.get(), inst);
                 if (!checkAssignable(t, it, s->loc)) {
@@ -1999,6 +2110,7 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
                 int vid = -1;
                 for (auto& [id, vs] : inst->slots) if (&vs == fv) { vid = id; break; }
                 e->resolved->fnPtrSlot = vid;   // 变量 id（偏移在帧布局后才确定）
+            e->resolved->isClosure = fv->isClosure;
             }
             e->resolved->indRetBytes = fv->fnRetBytes;
             e->resolved->indArgBytes = fv->fnArgBytes;

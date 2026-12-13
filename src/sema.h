@@ -19,6 +19,7 @@ struct VarSlot {
     bool isArray = false;    // 局部数组（VarRef 取值 = 地址）
     int arrayDim2 = 0;       // >0: 二维数组的行宽
     int scopeId = 0;         // 声明所在的块作用域 ID（C 的块级作用域）
+    bool isClosure = false;  // 闭包变量：{fn, env} 16 字节（8 字节函数地址 + 8 字节 env 指针）
     bool isStatic = false;   // static 局部：存储在堆块（R15 基址）
     bool isFnPtr = false;    // 函数指针变量
     int fnRetBytes = 0;
@@ -87,6 +88,7 @@ struct ResolvedCall {
     // 函数指针间接调用
     bool isIndirect = false;
     int fnPtrSlot = 0;                 // 函数指针变量在帧内的偏移
+    bool isClosure = false;            // 目标变量是闭包：调用前把 env 放进 R7
     int indRetBytes = 0;
     int indArgBytes = 0;
     std::vector<Type*> indParamTypes;

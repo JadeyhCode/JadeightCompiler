@@ -961,6 +961,11 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
         if (it == inst->slots.end()) { Diag::error(e->loc, "internal: function pointer slot not found"); pushConst(8, 0); return; }
         loadSlot(3, 8, it->second.offset);
     }
+    if (rc->isClosure) {
+        // 闭包目标：变量布局 {fn, env}，env 通过 R7 传给被调函数入口
+        auto it2 = inst->slots.find(rc->fnPtrSlot);
+        if (it2 != inst->slots.end()) loadSlot(7, 8, it2->second.offset + 8);
+    }
     ins(OP_SCOPE_PUSH, "", "call *");
     if (rc->indRetBytes > 0) {
         ins(OP_STACK_ALLOC, std::to_string(rc->indRetBytes), "ret area");

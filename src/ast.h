@@ -53,6 +53,13 @@ enum class BinaryOp {
 };
 enum class AssignOp { Assign, Add, Sub, Mul, Div, Mod, Shl, Shr, And, Or, Xor };
 
+struct Capture {
+    std::string outerName;   // 外层变量名
+    std::string typeName;    // 类型名（用于 env 读写宽度）
+    int off = 0;             // env 内偏移
+    int width = 8;
+};
+
 struct LambdaParam {
     std::string name;
     std::string typeName;   // 可空：由使用处的函数指针类型推断
@@ -107,6 +114,7 @@ struct Expr {
     StmtPtr lambdaBody;            // |x| { ... } 的块体
     // 语义分析后：合成的函数名（无捕获闭包 = 普通顶层函数）
     std::string synthFnName;
+    std::vector<Capture> closureCaps;   // 捕获列表（有捕获 → 变量按 {fn, env} 16 字节存放）
 
     Expr(ExprKind k, const SourceLoc& l) : kind(k), loc(l) {}
 };
@@ -213,6 +221,7 @@ struct Decl {
     std::string retTypeName;
     Type* retType = nullptr;
     std::vector<Param> params;
+    std::vector<Capture> closureCaps;  // 闭包体：入口从 R7 取 env，把捕获值装入局部槽
     StmtPtr body;
     std::vector<std::string> genericParams;  // 泛型函数
     // 泛型约束：paramName -> protocolName（如 T -> Shape）

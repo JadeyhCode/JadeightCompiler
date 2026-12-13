@@ -594,7 +594,7 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
         insT(OP_POP_REG, kRegPop(VmNum::U64), "R10", "&Thread");
         insT(OP_POP_REG, kRegPop(VmNum::U64), "R9", "sizeAddr");
         insT(OP_POP_REG, kRegPop(VmNum::U64), "R12", "bcBase -> R12");
-        // static 局部：线程级静态区（t->statics，偏移见 kStaticsOff）+ 一次性初始化
+    // static 局部：线程级静态区（t->statics，偏移见 kStaticsOff）+ 一次性初始化
         if (staticTotal_ > 0) {
             const int pslot = tempOffset(inst, 0);
             ins(OP_NEW_ARRAY, std::to_string(staticTotal_) + " " + std::to_string(pslot), "static block");
@@ -667,6 +667,26 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
     if (!inst->isMain) {
         ins(OP_STACK_ALLOC, std::to_string(inst->retBytes + inst->paramBytes + inst->localBytes),
             "frame: ret+params+locals");
+    }
+        // 闭包体：env 指针在 R7（调用方设置），先落到临时槽再逐个装入捕获局部
+    if (inst->fn && !inst->fn->closureCaps.empty()) {
+        const int envSlot = tempOffset(inst, 5);
+        storeSlot(7, 8, envSlot);
+        for (auto& c : inst->fn->closureCaps) {
+            VarSlot* lv = nullptr;
+            for (auto& [sid, sl] : inst->slots)
+                if (sl.name == "__cap_" + c.outerName) { lv = &sl; break; }
+            if (!lv) continue;
+            loadSlot(1, 8, envSlot);
+            pushReg(1, 8);
+            pushConst(8, static_cast<uint64_t>(c.off));
+            insT(OP_ADD, TD_PTR);
+            popReg(1, 8);
+            const int ptrSlot = tempOffset(inst, 4);
+            storeSlot(1, 8, ptrSlot);
+            loadPtr(0, c.width, ptrSlot);
+            storeSlot(0, c.width, lv->offset);
+        }
     }
 }
 
@@ -760,6 +780,36 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
                     popReg(0, typeWidth(sema_->resolveType(sd->fields[i].typeName)));
                     storeSlot(0, typeWidth(sema_->resolveType(sd->fields[i].typeName)), off + sd->fields[i].offset);
                 }
+            } else if (vd->init && vd->init->kind == ExprKind::FuncAddr && !vd->init->closureCaps.empty()) {
+                // 闭包变量：env 块存放捕获值，变量本身是 {fn, env} 16 字节
+                const auto& caps = vd->init->closureCaps;
+                const int envBytes = static_cast<int>(caps.size()) * 8;
+                const int envSlot = tempOffset(inst, 2);
+                ins(OP_NEW_ARRAY, std::to_string(envBytes) + " " + std::to_string(envSlot), "closure env");
+                for (auto& c : caps) {
+                    Expr vr(ExprKind::VarRef, s->loc);
+                    vr.name = c.outerName;
+                    VarSlot* ov = nullptr;
+                    for (auto& [sid2, sl2] : inst->slots)
+                        if (sl2.name == c.outerName) { ov = &sl2; break; }
+                    vr.type = ov ? ov->type : nullptr;
+                    const int w = c.width;
+                    emitExpr(&vr, inst);
+                    popReg(2, w);                 // 值存 R2：算地址会用 R0/R1 做临时
+                    loadSlot(1, 8, envSlot);
+                    pushReg(1, 8);
+                    pushConst(8, static_cast<uint64_t>(c.off));
+                    insT(OP_ADD, TD_PTR);
+                    popReg(1, 8);
+                    const int ptrSlot = tempOffset(inst, 3);
+                    storeSlot(1, 8, ptrSlot);
+                    storePtr(2, w, ptrSlot);
+                }
+                emitExpr(vd->init.get(), inst);     // 函数地址
+                popReg(0, 8);
+                storeSlot(0, 8, off);
+                loadSlot(0, 8, envSlot);
+                storeSlot(0, 8, off + 8);
             } else if (vd->init) {
                 emitExpr(vd->init.get(), inst);
                 coerceOnStack(vd->init->type, t, inst);

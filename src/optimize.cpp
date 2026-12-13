@@ -406,6 +406,10 @@ void Optimizer::dceStmts(std::vector<StmtPtr>& stmts, FuncInstance* inst) {
         if (!e) return;
         if (e->kind == ExprKind::VarRef) used.insert(e->name);
         // 经函数指针变量的间接调用没有 VarRef 节点：按 fnPtrSlot 反查变量名，否则 DCE 会删掉该变量
+        // 闭包：捕获的外层变量只在代码生成时读取，AST 里已被改写成 __cap_*，必须按捕获表记use
+        if (e->kind == ExprKind::FuncAddr && !e->closureCaps.empty()) {
+            for (auto& c : e->closureCaps) used.insert(c.outerName);
+        }
         if (e->kind == ExprKind::Call && e->resolved && e->resolved->isIndirect && e->resolved->fnPtrSlot >= 0) {
             auto it = inst->slots.find(e->resolved->fnPtrSlot);
             if (it != inst->slots.end()) used.insert(it->second.name);
@@ -859,6 +863,8 @@ void Optimizer::run(std::vector<FuncInstance*>& instances) {
     if (opts_.optLevel <= 0) return;
     for (FuncInstance* inst : instances) {
         if (!inst || !inst->compileBody) continue;
+        // 闭包体：捕获局部由函数序言从 env 写入，优化器的「未初始化即 0」假设会把它折叠掉
+        if (inst->fn && !inst->fn->closureCaps.empty()) continue;
         Stmt* body = inst->compileBody;
         if (body->kind != StmtKind::Block) continue;
 
