@@ -372,7 +372,7 @@ private:
                     {
                         const uint8_t* pc = img_.code.data() + at;
                         const uint16_t ci = rdLE16(pc + 1);
-                        if (regAbi_.count(static_cast<int>(ci))) break;   // 寄存器 ABI：窗口可提升
+                        if (regAbiEnabled() && regAbi_.count(static_cast<int>(ci))) break;   // 寄存器 ABI：窗口可提升
                     }
                     const long sp = static_cast<long>(state_[at].sp);
                     const uint32_t idx = rdLE16(p + 1);
