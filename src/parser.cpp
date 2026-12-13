@@ -27,6 +27,8 @@ bool Parser::isTypeToken(const Token& t) const {
         case Tok::Ident: {
             const std::string& s = t.text;
             if (typedefs_.count(s)) return true;
+            if (s == "int" || s == "unsigned" || s == "signed" || s == "long" ||
+                s == "short" || s == "double" || s == "float") return true;
             return s == "u8" || s == "u16" || s == "u32" || s == "u64" ||
                    s == "i8" || s == "i16" || s == "i32" || s == "i64" ||
                    s == "f32" || s == "f64" || s == "bool" || s == "char";
@@ -44,6 +46,14 @@ bool Parser::parseTypeName(std::string& out, Type*& resolved) {
     else if (t.kind == Tok::KwEnt) { base = "ent"; next(); }
     else if (t.kind == Tok::Ident) {
         base = t.text; next();
+        // C 多词类型：unsigned int / unsigned long long / short int ...
+        if (base == "unsigned" || base == "signed" || base == "long" || base == "short") {
+            while (at(Tok::Ident) &&
+                   (peek().text == "int" || peek().text == "long" || peek().text == "short" ||
+                    peek().text == "char")) {
+                base += " " + next().text;
+            }
+        }
         for (int guard = 0; guard < 8; ++guard) {   // typedef 别名展开
             auto it = typedefs_.find(base);
             if (it == typedefs_.end()) break;

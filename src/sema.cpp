@@ -208,6 +208,18 @@ Type* Sema::resolveType(const std::string& typeName, const std::map<std::string,
     if (!typeName.empty() && typeName.back() == '*') {
         return Type::makePtr(resolveType(typeName.substr(0, typeName.size() - 1), env));
     }
+    // C 基础类型名（C 兼容）
+    if (typeName == "int" || typeName == "signed" || typeName == "signed int") return Type::make(TypeKind::I32);
+    if (typeName == "unsigned" || typeName == "unsigned int") return Type::make(TypeKind::U32);
+    if (typeName == "long" || typeName == "long long" || typeName == "long int" ||
+        typeName == "signed long" || typeName == "signed long long") return Type::make(TypeKind::I64);
+    if (typeName == "unsigned long" || typeName == "unsigned long long" ||
+        typeName == "unsigned long int") return Type::make(TypeKind::U64);
+    if (typeName == "short" || typeName == "short int" || typeName == "signed short") return Type::make(TypeKind::I16);
+    if (typeName == "unsigned short" || typeName == "unsigned short int") return Type::make(TypeKind::U16);
+    if (typeName == "unsigned char") return Type::make(TypeKind::U8);
+    if (typeName == "signed char") return Type::make(TypeKind::I8);
+    if (typeName == "double" || typeName == "float") return Type::make(TypeKind::F64);
     if (typeName == "ptr") return Type::makePtr(Type::make(TypeKind::Void));
     if (typeName == "void") return Type::make(TypeKind::Void);
     if (typeName == "u8" || typeName == "bool" || typeName == "char") return Type::make(TypeKind::U8);
