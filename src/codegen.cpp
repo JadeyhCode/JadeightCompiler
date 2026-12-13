@@ -245,6 +245,11 @@ void CodeGen::planStatics() {
         scanStatic(st->defaultBody.get(), inst);
     };
     for (auto* inst : sema_->instances) scanStatic(inst->compileBody, inst);
+    if (std::getenv("J8_DEBUG_STATIC")) {
+        std::fprintf(stderr, "[statics] total=%d keys:", staticTotal_);
+        for (auto& kv : staticOff_) std::fprintf(stderr, " %s=%d", kv.first.c_str(), kv.second);
+        std::fprintf(stderr, "\n");
+    }
 }
 
 void CodeGen::layoutData() {
@@ -432,6 +437,7 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
         return false;
     }
 
+    planStatics();          // 静态区规划必须独立于 DCE（含 FUNC_ADDR 的程序会跳过剪枝）
     measureAll();
     pruneUnreachable();
     if (getenv("J8_DEBUG_LABELS")) {
