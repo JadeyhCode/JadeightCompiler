@@ -52,6 +52,9 @@ bool Parser::parseTypeName(std::string& out, Type*& resolved) {
     }
     else if (t.kind == Tok::Ident) {
         base = t.text; next();
+        if ((base == "enum" || base == "union") && at(Tok::Ident)) {
+            base = next().text;   // C 风格：enum Name / union Name 作为类型
+        }
         // C 多词类型：unsigned int / unsigned long long / short int ...
         if (base == "unsigned" || base == "signed" || base == "long" || base == "short") {
             while (at(Tok::Ident) &&
@@ -124,7 +127,9 @@ bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVari
             // C 风格: Type name  或 Swift 风格: name: Type
             std::string tn; Type* t = nullptr;
             Param p;
-            if ((isTypeToken(peek()) || at(Tok::KwConst)) &&
+            const bool kwPrefix = peek().kind == Tok::Ident &&
+                                  (peek().text == "enum" || peek().text == "union");
+            if ((isTypeToken(peek()) || at(Tok::KwConst) || kwPrefix) &&
                 (isTypeToken(peek(1)) || at(Tok::KwEnt, 1) || at(Tok::KwConst, 1) ||
                  (peek(1).kind == Tok::Ident) || at(Tok::Star, 1))) {
                 if (!parseTypeName(tn, t)) return false;
