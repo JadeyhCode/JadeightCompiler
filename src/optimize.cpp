@@ -831,7 +831,8 @@ void Optimizer::unrollStmts(std::vector<StmtPtr>& stmts) {
         auto& s = stmts[i];
         if (!s) continue;
         if (s->kind == StmtKind::For) {
-            unrollLoop(s.get(), stmts, i);
+            // 自动展开仅用于显式 #pragma unroll 的循环：展开器在真实 C 程序上仍有缺陷（见 docs/07 限制 #4）
+            if (s->hasUnrollPragma) unrollLoop(s.get(), stmts, i);
             if (s->kind == StmtKind::Block) unrollStmts(s->body);
         } else if (s->kind == StmtKind::Block) {
             unrollStmts(s->body);
@@ -856,14 +857,14 @@ void Optimizer::run(std::vector<FuncInstance*>& instances) {
         Stmt* body = inst->compileBody;
         if (body->kind != StmtKind::Block) continue;
 
-        foldFunctionBody(body);
+        if (!std::getenv("J8_NO_FOLD")) foldFunctionBody(body);
         if (opts_.optLevel >= 2) {
-            propagateStmts(body->body);
-            unrollStmts(body->body);
-            foldFunctionBody(body);
-            propagateStmts(body->body);
+            if (!std::getenv("J8_NO_PROP")) propagateStmts(body->body);
+            if (!std::getenv("J8_NO_UNROLL")) unrollStmts(body->body);
+            if (!std::getenv("J8_NO_FOLD")) foldFunctionBody(body);
+            if (!std::getenv("J8_NO_PROP")) propagateStmts(body->body);
         }
-        dceStmts(body->body, inst);
+        if (!std::getenv("J8_NO_DCE")) dceStmts(body->body, inst);
     }
 }
 

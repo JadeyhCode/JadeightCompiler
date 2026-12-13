@@ -113,6 +113,7 @@ bool parseModuleDirectives(std::string& src, std::vector<std::string>& targets,
                    t.rfind("#elif", 0) == 0 ||
                    t.rfind("#undef", 0) == 0 || t.rfind("#error", 0) == 0 ||
                    t.rfind("#warning", 0) == 0 || t.rfind("#line", 0) == 0 ||
+                   t.rfind("#pragma", 0) == 0 ||
                    t.rfind("#else", 0) == 0 || t.rfind("#endif", 0) == 0) {
             // 交给 token 级预处理（preprocessMacros）；#include 会在那里报错
             pos = eol + 1;          // 保留行内容，不覆盖
