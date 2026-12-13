@@ -222,6 +222,8 @@ private:
     std::map<std::string, int> provArr_;   // 位置 → 数组下标（该处的指针指向数组基址）
     static std::string sloc(long off) { return "s" + std::to_string(off); }
     static std::string rloc(uint8_t r) { return "r" + std::to_string(r & 0x0F); }
+    // 块边界：provenance 引用的 SSA 值可能定义在别的块里（非支配）→ 全部作废，回退 load+inttoptr
+    void clearProv() { prov_.clear(); provArr_.clear(); }
     void clearRegProv() {
         for (auto it = provArr_.begin(); it != provArr_.end();) {
             if (!it->first.empty() && it->first[0] == 'r') it = provArr_.erase(it); else ++it;
@@ -391,6 +393,8 @@ private:
             if (offToLen_.find(off) == offToLen_.end()) return true;  // 落到函数尾：结束
             auto it = state_.find(off);
             if (it == state_.end()) { state_[off] = s; work.push_back(off); return true; }
+            // RET/HALT 处只关心 sp：作用域栈在运行期由帧还原，允许深度不同（t39 的 break 路径）
+            if (it->second.sp == s.sp && img_.code[off] == OP_RET) return true;
             if (!(it->second == s)) {
                 err_ = "函数 " + std::to_string(fi) + " 偏移 " + std::to_string(off - f.offset) +
                        "：控制流汇合处栈高度/作用域不一致（AOT 需要静态栈布局）";
@@ -721,6 +725,7 @@ private:
                 // 上一次没有终结符却要开新块：补一条显式 fallthrough
                 if (!prevTerm && rel != 0) fn_ << "  br label %L" << rel << "\n";
                 fn_ << "L" << rel << ":\n";
+                clearProv();   // 新基本块：跨块的指针来源作废，避免非支配使用
             }
             const State st = state_[at];
             fn_ << "  ; @" << rel << " " << opName(img_.code[at]) << " sp=" << st.sp << " sb=" << (st.scopes.empty()?0:st.scopes.back()) << "\n";
@@ -809,6 +814,7 @@ private:
                 }
                 fn_ << bad << ":\n  call void @abort()\n  unreachable\n";
                 fn_ << done << ":\n";
+                clearProv();   // 派发汇合点：各分支写入的寄存器/槽来源不一致
                 if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
                     const std::string v = tmp();
                     fn_ << "  " << v << " = load i64, ptr %gr" << r << ", align 1\n";
