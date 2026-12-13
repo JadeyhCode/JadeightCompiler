@@ -22,6 +22,7 @@ using DeclPtr = std::unique_ptr<Decl>;
 // ---------------- 表达式 ----------------
 enum class ExprKind {
     IntLit, FloatLit, StrLit, BoolLit, CharLit, NullLit,
+    FuncAddr,      // 函数地址（函数指针初始化/赋值）
     VarRef,        // 名字（变量/参数/组件字段等）
     Unary,         // ! ~ - + & * ++ -- (前/后缀)
     Binary,        // 算术/位/比较/逻辑
@@ -86,6 +87,7 @@ struct Expr {
     // 语义分析结果：
     ResolvedCall* resolved = nullptr;  // Call/MethodCall 的解析结果
     int compIdx = -1;                  // Member 在 ent 上时：组件下标（ECS）
+    int fnIdx = -1;                    // FuncAddr：函数实例下标
     bool isThisBox = false;            // 协议默认方法里的 this（存在类型盒）
 
     // 优化器用：若可求值，记录常量
@@ -115,6 +117,10 @@ struct VarDeclStmt {
     ExprPtr init;              // 可为空
     bool isConst = false;
     bool isStatic = false;
+    // 函数指针：T (*name)(P1, P2)
+    bool isFnPtr = false;
+    std::string fnRetTypeName;
+    std::vector<std::string> fnParamTypeNames;
     int varId = -1;
     int arraySize = 0;         // >0: T name[N] 数组局部
     // 结构体初始化 {a, b, ...}

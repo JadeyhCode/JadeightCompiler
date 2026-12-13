@@ -18,6 +18,9 @@ struct VarSlot {
     bool isConst = false;
     bool isArray = false;    // 局部数组（VarRef 取值 = 地址）
     bool isStatic = false;   // static 局部：存储在堆块（R15 基址）
+    bool isFnPtr = false;    // 函数指针变量
+    int fnRetBytes = 0;
+    int fnArgBytes = 0;
     Type* type = nullptr;
     std::string name;
 };

@@ -137,6 +137,11 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
             insT(OP_ADD, TD_PTR);
             break;
         }
+        case ExprKind::FuncAddr: {
+            ins(OP_FUNC_ADDR, std::to_string(e->fnIdx));
+            em_.pushD(8);
+            break;
+        }
         case ExprKind::VarRef: {
             VarSlot* vs = findSlot(inst, e->name);
             if (!vs) { pushConst(8, 0); break; }

@@ -980,6 +980,18 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             VarSlot vs;
             vs.type = t;
             vs.width = sizeOf(t);
+            if (vd->isFnPtr) {
+                // 函数指针：8 字节代码地址 + 签名（参数/返回字节数）
+                vs.isFnPtr = true;
+                vs.width = 8;
+                t = Type::makePtr(Type::make(TypeKind::Void));   // 值语义上是 8 字节指针
+                vs.type = t;
+                vd->type = t;
+                vs.fnRetBytes = sizeOf(resolveType(vd->fnRetTypeName, &inst->typeEnv));
+                int ab = 0;
+                for (auto& ptn : vd->fnParamTypeNames) ab += sizeOf(resolveType(ptn, &inst->typeEnv));
+                vs.fnArgBytes = ab;
+            }
             vs.isArray = vd->arraySize > 0;
             if (t->kind == TypeKind::Exist) vs.width = 16;
             if (t->kind == TypeKind::Ptr && vd->arraySize > 0) vs.width = vd->arraySize * sizeOf(t->pointee);
@@ -1169,6 +1181,17 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
         case ExprKind::VarRef: {
             VarSlot* v = findVar(inst, e->name);
             if (!v) {
+                // 函数名 → 函数地址（函数指针）
+                FuncInstance* fi = getInstance(e->name, {});
+                if (fi) {
+                    auto it = std::find(instances.begin(), instances.end(), fi);
+                    if (it != instances.end()) {
+                        e->kind = ExprKind::FuncAddr;
+                        e->fnIdx = static_cast<int>(it - instances.begin());
+                        e->type = Type::makePtr(Type::make(TypeKind::Void));
+                        break;
+                    }
+                }
                 Diag::error(e->loc, "unknown identifier '" + e->name + "'");
                 e->type = Type::err();
                 break;

@@ -482,6 +482,7 @@ StmtPtr Parser::parseStmt() {
         // 需要前瞻：Type Ident (;|=|,)
         const Token& t2 = peek(1);
         if (t2.kind == Tok::Ident) return parseVarDecl(false);
+        if (t2.kind == Tok::LParen && at(Tok::Star, 2) && at(Tok::Ident, 3)) return parseVarDecl(false);
         if (t2.kind == Tok::KwEnt && peek(2).kind == Tok::Ident) { next(); return parseVarDecl(false); }
     }
     if (t.kind == Tok::KwEnt && peek(1).kind == Tok::Ident) return parseVarDecl(false);
@@ -659,6 +660,26 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
     if (!parseTypeName(s->varDecl->typeName, s->varDecl->type)) {
         ok_ = false;
         return nullptr;
+    }
+    // 函数指针声明：T (*name)(P1, P2)
+    if (at(Tok::LParen) && at(Tok::Star, 1)) {
+        next(); next();   // ( *
+        if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected function pointer name"); ok_ = false; return nullptr; }
+        s->varDecl->name = next().text;
+        s->varDecl->isFnPtr = true;
+        s->varDecl->fnRetTypeName = s->varDecl->typeName;
+        if (!expect(Tok::RParen, "')'")) { ok_ = false; return nullptr; }
+        if (!expect(Tok::LParen, "'('")) { ok_ = false; return nullptr; }
+        while (!at(Tok::RParen) && !at(Tok::End)) {
+            std::string ptn; Type* pt = nullptr;
+            if (!parseTypeName(ptn, pt)) { Diag::error(peek().loc, "expected param type"); ok_ = false; return nullptr; }
+            s->varDecl->fnParamTypeNames.push_back(ptn);
+            if (!accept(Tok::Comma)) break;
+        }
+        if (!expect(Tok::RParen, "')'")) { ok_ = false; return nullptr; }
+        if (accept(Tok::Assign)) s->varDecl->init = parseExpr();   // = 函数名
+        expect(Tok::Semicolon, "';'");
+        return s;
     }
     if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; return nullptr; }
     s->varDecl->name = next().text;
