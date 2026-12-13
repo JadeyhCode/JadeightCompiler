@@ -629,10 +629,12 @@ private:
         } else {
             fn_ << "  %frame = alloca [" << frame << " x i8], align 1\n";
         }
-        // 帧地址逃逸：LLVM 否则可能把「经指针间接读取」的帧内存储当死代码消除
-        fn_ << "  %frEsc = ptrtoint ptr %frame to i64\n";
-        fn_ << "  store volatile i64 %frEsc, ptr @j8_escape, align 1\n";
-        fn_ << "  call void @j8_keep(ptr %frame)\n";   // 不透明逃逸：禁止 DSE/SROA 消除帧内存储
+        // 帧地址逃逸屏障：只对「返回帧内地址」的函数加（否则会阻断 mem2reg 槽提升，性能显著退化）
+        if (retFrameAddr_) {
+            fn_ << "  %frEsc = ptrtoint ptr %frame to i64\n";
+            fn_ << "  store volatile i64 %frEsc, ptr @j8_escape, align 1\n";
+            fn_ << "  call void @j8_keep(ptr %frame)\n";   // 不透明逃逸：禁止 DSE/SROA 消除帧内存储
+        }
         // 数组槽区域：独立 alloca（否则动态下标访问会与标量槽别名，标量无法进寄存器）
         curArrays_.clear();
         arrayIdx_.clear();
