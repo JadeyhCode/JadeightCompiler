@@ -185,6 +185,29 @@ std::unique_ptr<Program> Parser::parseProgram() {
         if (at(Tok::Ident) && peek().text == "typedef") {
             const SourceLoc tdLoc = peek().loc;
             next();
+            // 匿名枚举 typedef：typedef enum { A, B } E;
+            if (at(Tok::Ident) && peek().text == "enum" && at(Tok::LBrace, 1)) {
+                next();   // enum
+                if (!expect(Tok::LBrace, "'{'")) break;
+                long long ev2 = 0;
+                while (!at(Tok::RBrace) && !at(Tok::End)) {
+                    if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected enumerator"); ok_ = false; break; }
+                    const std::string nm = next().text;
+                    if (accept(Tok::Assign)) {
+                        if (!at(Tok::Int)) { Diag::error(peek().loc, "expected integer"); ok_ = false; break; }
+                        ev2 = static_cast<long long>(next().intVal);
+                    }
+                    enumConsts_[nm] = ev2++;
+                    if (!accept(Tok::Comma)) break;
+                }
+                if (!expect(Tok::RBrace, "'}'")) break;
+                if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected typedef name"); ok_ = false; break; }
+                const std::string alias = next().text;
+                expect(Tok::Semicolon, "';'");
+                typedefs_[alias] = "i32";
+                if (!ok_) break;
+                continue;
+            }
             // 匿名结构体 typedef：typedef struct { ... } P;
             if (at(Tok::KwStruct) && at(Tok::LBrace, 1)) {
                 next();   // struct
