@@ -557,14 +557,14 @@ private:
                 const std::string out = gep(sp + static_cast<long>(retOff));
                 (void)argOff;
                 // 调用前把本地寄存器写回全局（被调函数要看到 R9/R12 等），调用后按 caller-saved 重新装载
-                for (int r : usedRegs_) {
+                if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
                     const std::string v = tmp();
                     fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
                     fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
                 }
                 fn_ << "  call void @j8f" << idx << "(ptr " << in << ", ptr " << out << ")\n";
                 syncWindow(false);
-                for (int r : usedRegs_) {
+                if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
                     const std::string v = tmp();
                     fn_ << "  " << v << " = load i64, ptr %gr" << r << ", align 1\n";
                     fn_ << "  store i64 " << v << ", ptr %reg" << r << ", align 1\n";
@@ -572,7 +572,7 @@ private:
                 return false;
             }
             case OP_RET: {
-                for (int r : usedRegs_) {
+                if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
                     const std::string v = tmp();
                     fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
                     fn_ << "  store i64 " << v << ", ptr %gr" << r << ", align 1\n";
