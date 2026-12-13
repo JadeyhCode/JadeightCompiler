@@ -10,6 +10,11 @@
 namespace j8 {
 
 // ==================== 常量求值（优化器共用） ====================
+// C 的整型提升：char/bool 参与算术时视为 uint32
+static bool isArithNumericType(Type* t) {
+    return t->isNumeric() || t->kind == TypeKind::Char || t->kind == TypeKind::Bool;
+}
+
 static uint64_t maskWidth(Type* t) {
     int w = typeWidth(t);
     if (w >= 8) return ~0ULL;
@@ -1441,7 +1446,7 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                     break;
                 }
                 case BinaryOp::Add: case BinaryOp::Sub: {
-                    if (lt->isNumeric() && rt->isNumeric()) {
+                    if (isArithNumericType(lt) && isArithNumericType(rt)) {
                         bool ok; e->type = promoteBinary(lt, rt, e->loc, ok);
                     } else if (lt->kind == TypeKind::Ptr && rt->isInt()) {
                         e->type = lt;
@@ -1457,7 +1462,7 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                     break;
                 }
                 case BinaryOp::Mul: case BinaryOp::Div: {
-                    if (lt->isNumeric() && rt->isNumeric()) {
+                    if (isArithNumericType(lt) && isArithNumericType(rt)) {
                         bool ok; e->type = promoteBinary(lt, rt, e->loc, ok);
                     } else {
                         Diag::error(e->loc, "invalid operands to * or /");
