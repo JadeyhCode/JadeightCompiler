@@ -455,28 +455,22 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
             continue;
         }
         if (t.kind == Tok::Ident) {
-            substExpand(std::vector<Token>{t}, out, 0);
-            // 函数宏：若下一个 token 是 '('，把实参一起交给 substExpand
             auto fi = fnMacros.find(t.text);
             if (fi != fnMacros.end() && ti + 1 < ts.size() && ts[ti + 1].kind == Tok::LParen) {
-                std::vector<Token> seg{t};
-                int dep = 0;
-                size_t j = ti + 1;
+                std::vector<Token> seg;
+                int dep2 = 0;
                 size_t stop = ti;
-                for (; j < ts.size(); ++j) {
+                for (size_t j = ti; j < ts.size(); ++j) {
                     seg.push_back(ts[j]);
-                    if (ts[j].kind == Tok::LParen) { ++dep; }
-                    else if (ts[j].kind == Tok::RParen) { --dep; if (dep == 0) { stop = j; break; } }
+                    if (ts[j].kind == Tok::LParen) ++dep2;
+                    else if (ts[j].kind == Tok::RParen) { --dep2; if (dep2 == 0) { stop = j; break; } }
                 }
-                out.resize(out.size() - 1);   // 撤掉上面单独展开的 ident
                 substExpand(seg, out, 0);
                 ti = stop;
                 continue;
             }
-            // 对象宏已经展开；普通标识符 substExpand 会原样输出
-            out.resize(out.size() - 1);
-            out.push_back(t);
-            continue;
+            auto oi = macros.find(t.text);
+            if (oi != macros.end()) { expand(oi->second, out, 0); continue; }
         }
         out.push_back(t);
     }
