@@ -729,6 +729,30 @@ StmtPtr Parser::parseFor() {
         if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; return nullptr; }
         s->forVar->name = next().text;
         if (accept(Tok::Assign)) s->forVar->init = parseExpr();
+        // C 声明式多变量：for (u32 i = 0, j = 0; ...) —— 额外声明符提升到外层块
+        std::vector<StmtPtr> forExtras;
+        while (accept(Tok::Comma)) {
+            auto extra = std::make_unique<Stmt>(StmtKind::VarDecl, peek().loc);
+            extra->varDecl = std::make_unique<VarDeclStmt>();
+            extra->varDecl->typeName = s->forVar->typeName;
+            if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; return nullptr; }
+            extra->varDecl->name = next().text;
+            if (accept(Tok::Assign)) extra->varDecl->init = parseExpr();
+            forExtras.push_back(std::move(extra));
+        }
+        if (!forExtras.empty()) {
+            // 解析剩余分句与循环体，再把 for 包进一个块：块内先声明 extras，再执行 for
+            if (!expect(Tok::Semicolon, "';'")) return nullptr;
+            if (!at(Tok::Semicolon)) s->cond = parseExpr();
+            if (!expect(Tok::Semicolon, "';'")) return nullptr;
+            if (!at(Tok::RParen)) s->step = parseCommaExpr();
+            if (!expect(Tok::RParen, "')'")) return nullptr;
+            s->single = parseStmt();
+            auto blk = std::make_unique<Stmt>(StmtKind::Block, s->loc);
+            for (auto& ex : forExtras) blk->body.push_back(std::move(ex));
+            blk->body.push_back(std::move(s));
+            return blk;
+        }
     } else {
         s->init = parseCommaExpr();
     }
@@ -857,7 +881,7 @@ StmtPtr Parser::parseReturn() {
 
 StmtPtr Parser::parseExprStmt() {
     auto s = std::make_unique<Stmt>(StmtKind::ExprStmt, peek().loc);
-    s->expr = parseExpr();
+    s->expr = parseCommaExpr();   // 语句位置允许逗号运算符
     expect(Tok::Semicolon, "';'");
     return s;
 }

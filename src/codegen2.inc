@@ -258,7 +258,10 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
                 // 逗号：左值求值后丢弃，保留右值
                 emitExpr(e->lhs.get(), inst);
                 const int lw = typeWidth(e->lhs->type);
-                if (lw > 0) em_.popD(lw);
+                if (lw > 0) {
+                    ins(OP_STACK_MOVE, std::to_string(lw), "comma discard");
+                    em_.popD(lw);
+                }
                 emitExpr(e->rhs.get(), inst);
                 break;
             }
