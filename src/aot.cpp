@@ -75,6 +75,7 @@ public:
         }
         if (img_.funcs.empty()) { err = "模块没有函数"; return false; }
         if (img_.entryFunc >= img_.funcs.size()) { err = "entryFunc 越界"; return false; }
+        planRegAbi();
         emitHeader();
         for (size_t i = 0; i < img_.funcs.size(); ++i) {
             if (!emitFunction(static_cast<uint16_t>(i))) { err = err_; return false; }
@@ -83,6 +84,29 @@ public:
         emitMain();
         out = ir_.str();
         return true;
+    }
+
+    static bool regAbiEnabled() { return std::getenv("J8C_AOT_REGABI") != nullptr; }   // 实验：标量函数寄存器 ABI
+
+    // 标量签名：ret/arg ≤ 8 字节、参数/返回区不被取地址 → 可以走寄存器 ABI
+    void planRegAbi() {
+        regAbi_.clear();
+        for (size_t fi = 0; fi < img_.funcs.size(); ++fi) {
+            const ModuleFunc& f = img_.funcs[fi];
+            if (fi == img_.entryFunc) continue;   // 入口由运行时按帧 ABI 调用
+            const long hdr = static_cast<long>(f.argSize) + f.retSize;
+            if (f.argSize > 8 || f.retSize > 8 || f.argSize % 4 != 0) continue;
+            bool ok = true;
+            for (uint32_t at = f.offset; at < f.offset + f.size;) {
+                const uint8_t* q = img_.code.data() + at;
+                const uint32_t len = instrLen(q);
+                if ((q[0] == OP_LOAD || q[0] == OP_STORE) && q[3] == 1 &&
+                    static_cast<long>(rdLE32(q + 4)) < hdr) { ok = false; break; }
+                if (q[0] == OP_LEA && static_cast<long>(rdLE32(q + 2)) < hdr) { ok = false; break; }
+                at += len;
+            }
+            if (ok) regAbi_.insert(static_cast<int>(fi));
+        }
     }
 
 private:
@@ -99,6 +123,9 @@ private:
     std::map<long, std::string> slotPtr_;    // 帧偏移 → 独立 alloca（可被 LLVM 提升为寄存器）
     std::map<long, int> slotWidth_;          // 槽的访问宽度（字节；混用则为 0）
     std::set<int> usedRegs_;                 // 本函数实际用到的 VM 寄存器（裁剪 CALL/RET 同步）
+    std::set<int> regDecls_;                 // 本函数体引用到的寄存器（要发 alloca）
+    std::set<int> regAbi_;                   // 标量签名函数：寄存器传参 ABI（i64 @j8rN(i64)）
+    bool curRa_ = false;                     // 当前函数是否走寄存器 ABI
     std::set<long> bannedSlots_;
     uint16_t curFn_ = 0;
 
@@ -341,7 +368,12 @@ private:
                     banRegion(rdLE32(p + 2));
                     banRegion(rdLE32(p + 11));
                     break;
-                case OP_CALL: {   // 调用窗口必须是真内存（%in/%out 是 gep(sp)）
+                case OP_CALL: {   // 帧 ABI 的调用窗口必须是真内存（%in/%out 是 gep(sp)）
+                    {
+                        const uint8_t* pc = img_.code.data() + at;
+                        const uint16_t ci = rdLE16(pc + 1);
+                        if (regAbi_.count(static_cast<int>(ci))) break;   // 寄存器 ABI：窗口可提升
+                    }
                     const long sp = static_cast<long>(state_[at].sp);
                     const uint32_t idx = rdLE16(p + 1);
                     const long argB = (idx < img_.funcs.size()) ? static_cast<long>(img_.funcs[idx].argSize) : 64;
@@ -431,21 +463,32 @@ private:
         tmpN_ = 0;
         // 本函数用到的 VM 寄存器（R9-R13 是运行时寄存器：bcBase/mgr/stack 等，总要同步）
         usedRegs_.clear();
+        regDecls_.clear();
         for (int r : {9, 10, 11, 12, 13}) usedRegs_.insert(r);
+        // 函数体引用的寄存器（都发 alloca）；寄存器 ABI 函数只同步运行时寄存器
+        const bool raNow = regAbi_.count(static_cast<int>(fi)) && regAbiEnabled() && fi != img_.entryFunc;
         for (uint32_t a2 = f.offset; a2 < f.offset + f.size;) {
             const uint8_t* q = img_.code.data() + a2;
             switch (q[0]) {
-                case OP_MOV: usedRegs_.insert(q[1] & 0x0F); usedRegs_.insert(q[2] & 0x0F); break;
+                case OP_MOV: regDecls_.insert(q[1] & 0x0F); regDecls_.insert(q[2] & 0x0F); break;
                 case OP_MOVI: case OP_LOAD: case OP_STORE: case OP_PUSH_REG: case OP_POP_REG:
-                    usedRegs_.insert(q[2] & 0x0F); break;
+                    regDecls_.insert(q[2] & 0x0F); break;
                 default: break;
             }
             const auto it2 = offToLen_.find(a2);
             if (it2 == offToLen_.end()) break;
             a2 += it2->second;
         }
+        for (int r : regDecls_) if (!raNow) usedRegs_.insert(r);
+        regDecls_.insert(usedRegs_.begin(), usedRegs_.end());   // GEP/alloca 要覆盖同步集合
         const long frame = frameSize();
-        fn_ << "define void @j8f" << fi << "(ptr %in, ptr %out) {\n";
+        const ModuleFunc& fh = img_.funcs[fi];
+        const bool useRa = regAbi_.count(static_cast<int>(fi)) && regAbiEnabled();
+        curRa_ = useRa;
+        if (useRa)
+            fn_ << "define i64 @j8r" << fi << (fh.argSize > 0 ? "(i64 %a0)" : "()") << " {\n";
+        else
+            fn_ << "define void @j8f" << fi << "(ptr %in, ptr %out) {\n";
         fn_ << "entry:\n";
         fn_ << "  %frame = alloca [" << frame << " x i8], align 1\n";
         for (auto& kv : slotPtr_) {
@@ -460,19 +503,33 @@ private:
         // 寄存器在 VM 里是**线程级**的（跨调用保留）：AOT 也用全局数组建模，
         // 否则被调函数看不到调用者的 R9–R13（字符串字面量靠 R12=bcBase）。
         fn_ << "  %regbase = getelementptr [16 x i64], ptr @j8_regs, i64 0\n";
-        for (int r : usedRegs_)
+        for (int r : regDecls_)
             fn_ << "  %gr" << r << " = getelementptr i64, ptr %regbase, i64 " << r << "\n";
         // 函数内寄存器 = 本地 alloca（mem2reg 提升成 SSA）；只有 CALL/RET 与全局文件同步
-        for (int r : usedRegs_) {
+        for (int r : regDecls_) {
             fn_ << "  %reg" << r << " = alloca i64, align 8\n";
-            fn_ << "  %gin" << r << " = load i64, ptr %gr" << r << ", align 1\n";
-            fn_ << "  store i64 %gin" << r << ", ptr %reg" << r << ", align 1\n";
+            if (usedRegs_.count(r)) {
+                fn_ << "  %gin" << r << " = load i64, ptr %gr" << r << ", align 1\n";
+                fn_ << "  store i64 %gin" << r << ", ptr %reg" << r << ", align 1\n";
+            }
         }
         // 帧清零：VM 的线程栈是零初始化的；AOT 的 %frame 是栈上未初始化内存，
         // 满管线 -O3 会把未初始化读当 undef 传播（未定义行为），必须先确定化。
         if (std::getenv("J8C_AOT_ZERO")) fn_ << "  call void @llvm.memset.p0.i64(ptr %frame, i8 0, i64 " << frame << ", i1 false)\n";
         const uint32_t frameHdr = f.argSize + f.retSize;
-        if (frameHdr > 0)
+        if (useRa) {
+            if (f.argSize > 0) {
+                if (f.argSize == 4) {
+                    const std::string pt = tmp();
+                    fn_ << "  " << pt << " = trunc i64 %a0 to i32\n";
+                    const std::string pg = gep(f.retSize);
+                    fn_ << "  store i32 " << pt << ", ptr " << pg << ", align 1\n";
+                } else {
+                    const std::string pg = gep(f.retSize);
+                    fn_ << "  store i64 %a0, ptr " << pg << ", align 1\n";
+                }
+            }
+        } else if (frameHdr > 0)
             fn_ << "  call void @llvm.memcpy.p0.p0.i64(ptr %frame, ptr %in, i64 " << frameHdr
                 << ", i1 false)\n";
         fn_ << "  br label %L0\n";
@@ -494,7 +551,7 @@ private:
             prevTerm = emitInstr(at, len, st);
             at += len;
         }
-        if (!prevTerm) fn_ << "  ret void\n";
+        if (!prevTerm) fn_ << (curRa_ ? "  ret i64 0\n" : "  ret void\n");
         fn_ << "}\n\n";
         ir_ << fn_.str();
         return true;
@@ -509,7 +566,7 @@ private:
         (void)len;
         switch (op) {
             case OP_NOP: return false;
-            case OP_HALT: fn_ << "  ret void\n"; return true;
+            case OP_HALT: fn_ << (curRa_ ? "  ret i64 0\n" : "  ret void\n"); return true;
             case OP_TRAP: fn_ << "  call void @abort()\n  unreachable\n"; return true;
             case OP_JMP: {
                 const uint32_t target = img_.funcs[curFn_].offset + rdLE32(p + 1);
@@ -529,7 +586,22 @@ private:
                 const uint16_t idx = rdLE16(p + 1);
                 const uint32_t argOff = rdLE32(p + 3);
                 const uint32_t retOff = rdLE32(p + 7);
-                if (idx >= img_.funcs.size()) { fail("CALL 目标越界"); fn_ << "  ret void\n"; return true; }
+                if (idx >= img_.funcs.size()) { fail("CALL 目标越界"); fn_ << (curRa_ ? "  ret i64 0\n" : "  ret void\n"); return true; }
+                if (regAbi_.count(static_cast<int>(idx)) && regAbiEnabled()) {
+                    const ModuleFunc& callee = img_.funcs[idx];
+                    std::string a0v;
+                    if (callee.argSize > 0) a0v = ld(TD_U64, sp + static_cast<long>(argOff));
+                    const std::string rr = tmp();
+                    fn_ << "  " << rr << " = call i64 @j8r" << idx << "(" << (callee.argSize > 0 ? ("i64 " + a0v) : "") << ")\n";
+                    if (callee.retSize == 4) {
+                        const std::string tr = tmp();
+                        fn_ << "  " << tr << " = trunc i64 " << rr << " to i32\n";
+                        st(TD_U32, sp, tr);
+                    } else if (callee.retSize == 8) {
+                        st(TD_U64, sp, rr);
+                    }
+                    return false;
+                }
                 if (argOff != img_.funcs[idx].retSize)
                     fail("CALL 的 argBase(" + std::to_string(argOff) + ") 与被调函数 retSize(" +
                          std::to_string(img_.funcs[idx].retSize) + ") 不一致，AOT 帧拷贝无法对齐");
@@ -572,6 +644,21 @@ private:
                 return false;
             }
             case OP_RET: {
+                if (curRa_) {
+                    const ModuleFunc& fr = img_.funcs[curFn_];
+                    if (fr.retSize == 4) {
+                        const std::string rv = ld(TD_U32, 0);
+                        const std::string z = tmp();
+                        fn_ << "  " << z << " = zext i32 " << rv << " to i64\n";
+                        fn_ << "  ret i64 " << z << "\n";
+                    } else if (fr.retSize == 8) {
+                        const std::string rv = ld(TD_U64, 0);
+                        fn_ << "  ret i64 " << rv << "\n";
+                    } else {
+                        fn_ << "  ret i64 0\n";
+                    }
+                    return true;
+                }
                 if (!std::getenv("J8C_AOT_NOSYNC")) for (int r : usedRegs_) {
                     const std::string v = tmp();
                     fn_ << "  " << v << " = load i64, ptr %reg" << r << ", align 1\n";
