@@ -694,6 +694,10 @@ int main(int argc, char* argv[]) {
     timer.on = getenv("J8C_PROFILE") != nullptr;
     std::string input, output, externsPath;
     std::vector<std::string> inputs;
+    bool dumpIndex = false;
+    std::string findRefsName;
+    std::string renameOld, renameNew;
+    bool renameWrite = false;
     bool verbose = false, dumpAst = false, aot = false;
     std::vector<std::string> aotTargetsCmd;
     std::vector<jadeight::BundleLib> bundleLibs;
@@ -764,6 +768,14 @@ int main(int argc, char* argv[]) {
             }
             gOpts.portableLibs = true;
         }
+        else if (a == "--dump-index") { dumpIndex = true; }
+        else if (a == "--find-refs" && i + 1 < argc) { findRefsName = argv[++i]; }
+        else if (a == "--rename" && i + 2 < argc) {
+            renameOld = argv[++i];
+            renameNew = argv[++i];
+            if (renameNew.empty() || renameNew == "-") { std::cerr << "j8c: --rename 需要新名字\n"; return 1; }
+        }
+        else if (a == "--rename-write") { renameWrite = true; }
         else if (a == "-h" || a == "--help") { usage(argv[0]); return 0; }
         else inputs.push_back(a);
     }
@@ -831,6 +843,86 @@ int main(int argc, char* argv[]) {
 
     // 词法（已在上面按文件完成并合并）
     timer.tick("read");
+
+    // 符号索引模式（IDE 基础）：声明索引 + 标识符出现位置（token 级，跨文件）
+    if (dumpIndex || !findRefsName.empty() || !renameOld.empty()) {
+        auto fileOf = [](int fid) -> std::string {
+            if (fid >= 0 && fid < static_cast<int>(Diag::sourceFiles.size())) return Diag::sourceFiles[static_cast<size_t>(fid)];
+            return "<builtin>";
+        };
+        if (!findRefsName.empty()) {
+            for (auto& tk : toks) {
+                if (tk.kind != Tok::Ident || tk.text != findRefsName) continue;
+                std::printf("ref %s:%d:%d %s\n", fileOf(tk.loc.fileId).c_str(), tk.loc.line, tk.loc.col,
+                            tk.text.c_str());
+            }
+        }
+        if (dumpIndex) {
+            Parser iparser(std::move(toks));
+            auto iprog = iparser.parseProgram();
+            if (!iparser.ok()) { std::cerr << "j8c: 索引解析失败\n"; return 1; }
+            for (auto& d : iprog->decls) {
+                const char* kind = "decl";
+                switch (d->kind) {
+                    case DeclKind::Function: kind = "func"; break;
+                    case DeclKind::Struct: kind = d->isUnion ? "union" : "struct"; break;
+                    case DeclKind::Protocol: kind = "protocol"; break;
+                    case DeclKind::Impl: kind = "impl"; break;
+                    case DeclKind::Component: kind = "component"; break;
+                    case DeclKind::System: kind = "system"; break;
+                    case DeclKind::Extern: kind = "extern"; break;
+                    case DeclKind::Var: kind = "var"; break;
+                    default: break;
+                }
+                std::printf("def %s:%d:%d %s %s", fileOf(d->loc.fileId).c_str(), d->loc.line, d->loc.col,
+                            kind, d->name.c_str());
+                if (!d->retTypeName.empty()) std::printf(" : %s", d->retTypeName.c_str());
+                std::printf("\n");
+            }
+        }
+        if (!renameOld.empty()) {
+            // 标识符级别的重命名（跳过字符串/注释——它们不在 token 流里）
+            struct Edit { size_t start; size_t len; int line, col; };
+            std::map<int, std::vector<Edit>> perFile;
+            for (auto& tk : toks) {
+                if (tk.kind != Tok::Ident || tk.text != renameOld) continue;
+                perFile[tk.loc.fileId].push_back({0, renameOld.size(), tk.loc.line, tk.loc.col});
+            }
+            size_t total = 0;
+            for (auto& [fid, edits] : perFile) {
+                const std::string& path = (fid >= 0 && fid < static_cast<int>(Diag::sourceFiles.size()))
+                                              ? Diag::sourceFiles[static_cast<size_t>(fid)] : std::string();
+                if (path.empty()) continue;
+                std::ifstream fin(path, std::ios::binary);
+                if (!fin) { std::cerr << "j8c: 无法读取 " << path << "\n"; continue; }
+                std::stringstream buf;
+                buf << fin.rdbuf();
+                std::string text = buf.str();
+                std::vector<size_t> lineStart{0};
+                for (size_t k = 0; k < text.size(); ++k)
+                    if (text[k] == '\n') lineStart.push_back(k + 1);
+                std::vector<std::pair<size_t, size_t>> repl;   // (offset, len)
+                for (auto& ed : edits) {
+                    if (ed.line <= 0 || static_cast<size_t>(ed.line) > lineStart.size()) continue;
+                    const size_t off = lineStart[static_cast<size_t>(ed.line - 1)] + static_cast<size_t>(ed.col - 1);
+                    if (off + ed.len > text.size()) continue;
+                    if (text.compare(off, ed.len, renameOld) != 0) continue;   // 位置校验
+                    repl.push_back({off, ed.len});
+                    std::printf("%s %s:%d:%d\n", renameWrite ? "rename" : "would-rename",
+                                path.c_str(), ed.line, ed.col);
+                }
+                total += repl.size();
+                if (renameWrite && !repl.empty()) {
+                    std::sort(repl.begin(), repl.end(), [](auto& x, auto& y) { return x.first > y.first; });
+                    for (auto& r : repl) text.replace(r.first, r.second, renameNew);
+                    std::ofstream fout(path, std::ios::binary);
+                    fout << text;
+                }
+            }
+            std::printf("%s %zu 处\n", renameWrite ? "renamed" : "total", total);
+        }
+        return 0;
+    }
 
     // 语法
     timer.tick("lex");

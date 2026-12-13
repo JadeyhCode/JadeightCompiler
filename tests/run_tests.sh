@@ -85,6 +85,20 @@ for src in tests/*.j8; do
 done
 
 echo
+# 符号索引/重命名工具
+if [ -x tests/index/run_index_tests.sh ]; then
+    if out=$(tests/index/run_index_tests.sh 2>&1); then
+        echo "$out"
+        n_idx=$(echo "$out" | sed -n 's/.*index: \([0-9]*\) 通过.*/\1/p')
+        pass=$((pass + ${n_idx:-0}))
+    else
+        echo "$out"
+        n_idx=$(echo "$out" | sed -n 's/.*index: [0-9]* 通过 \/ \([0-9]*\) 失败.*/\1/p')
+        fail=$((fail + ${n_idx:-1}))
+        failed+=("index")
+    fi
+fi
+
 echo "===== 结果：$pass 通过 / $fail 失败 ====="
 if [ "$fail" -gt 0 ]; then
     printf '失败项：%s\n' "${failed[@]}"
