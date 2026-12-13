@@ -45,5 +45,6 @@ run struct  "7 3 "              'struct P { u32 x; u32 y; }; void main() { P p; 
 run str2    "hello "            'void main() { print("hello"); }'
 run arr2    "6 "                'void main() { u32 a[4] = {1, 2, 3}; u32 s = 0; for (u32 i = 0; i < 4; i = i + 1) { s = s + a[i]; } print(s); }'
 run ctypes  "-3 5 1.500 "       'void main() { int a = -3; unsigned int b = 5; double d = 1.5; print(a); print(b); print(d); }'
+run printfmt "x=42 y=-7 "        'void main() { printf("x=%d y=%d ", 42, -7); }'
 echo "===== AOT battery: $pass 通过 / $fail 失败 ====="
 [ "$fail" -eq 0 ]
