@@ -99,6 +99,8 @@ enum class StmtKind {
     Block, ExprStmt, If, While, DoWhile, For, Break, Continue, Return, VarDecl, Empty,
     Try,   // try <single> catch <catchBody>：运行期错误跳进 catch
     Switch, // switch (e) { case v: ... default: ... }
+    Label,  // C 标签 name:
+    Goto,   // C goto name;
 };
 
 struct SwitchCase {
@@ -136,6 +138,8 @@ struct Stmt {
     // switch
     std::vector<SwitchCase> cases;
     StmtPtr defaultBody;
+    // 标签/跳转
+    std::string jumpLabel;
     // 循环标签（优化/代码生成用）
     std::string loopId;
 

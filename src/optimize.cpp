@@ -53,6 +53,7 @@ Stmt* cloneStmt(const Stmt* s) {
     }
     n->step = ExprPtr(cloneExpr(s->step.get()));
     n->expr = ExprPtr(cloneExpr(s->expr.get()));
+    n->jumpLabel = s->jumpLabel;
     for (auto& c : s->cases) {
         SwitchCase nc;
         nc.value = c.value;
@@ -344,7 +345,9 @@ void Optimizer::propagateStmts(std::vector<StmtPtr>& stmts, std::map<std::string
             }
             case StmtKind::Try:
             case StmtKind::Switch:
-                known.clear();   // 走向不确定：保守处理
+            case StmtKind::Label:
+            case StmtKind::Goto:
+                known.clear();   // 走向不确定/汇合点：保守处理
                 break;
             case StmtKind::If: case StmtKind::While: case StmtKind::DoWhile:
             case StmtKind::For: {

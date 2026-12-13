@@ -66,8 +66,24 @@ static Type* commonArithType(Type* a, Type* b) {
 
 int CodeGen::tempOffset(FuncInstance* inst, int k) { return inst->tempBase + 8 * k; }
 
+void CodeGen::collectLabels(Stmt* s, FuncInstance* inst) {
+    if (!s) return;
+    if (s->kind == StmtKind::Label) {
+        if (!gotoLabels_.count(s->jumpLabel))
+            gotoLabels_[s->jumpLabel] = newLabel("L_" + s->jumpLabel);
+    }
+    for (auto& b : s->body) collectLabels(b.get(), inst);
+    collectLabels(s->single.get(), inst);
+    collectLabels(s->catchBody.get(), inst);
+    for (auto& c : s->cases) collectLabels(c.body.get(), inst);
+    collectLabels(s->defaultBody.get(), inst);
+}
+
 void CodeGen::emitFunction(FuncInstance* inst, int idx, bool counting) {
     curFuncIdx_ = idx;
+    gotoLabels_.clear();
+    definedLabels_.clear();
+    collectLabels(inst->compileBody, inst);
     if (!counting && getenv("J8_DEBUG_LAYOUT")) {
         fprintf(stderr, "[layout %s] retB=%d paramB=%d localB=%d userLocalB=%d tempBase=%d main=%d\n",
                 inst->key.c_str(), inst->retBytes, inst->paramBytes, inst->localBytes,

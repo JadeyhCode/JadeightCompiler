@@ -789,6 +789,22 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
             label(lEnd);
             break;
         }
+        case StmtKind::Label: {
+            auto it = gotoLabels_.find(s->jumpLabel);
+            if (it == gotoLabels_.end()) { Diag::error(s->loc, "unknown label '" + s->jumpLabel + "'"); break; }
+            if (!definedLabels_.insert(s->jumpLabel).second) {
+                Diag::error(s->loc, "duplicate label '" + s->jumpLabel + "'");
+                break;
+            }
+            label(it->second);
+            break;
+        }
+        case StmtKind::Goto: {
+            auto it = gotoLabels_.find(s->jumpLabel);
+            if (it == gotoLabels_.end()) { Diag::error(s->loc, "unknown label '" + s->jumpLabel + "'"); break; }
+            jumpTo(it->second);
+            break;
+        }
         case StmtKind::Break: {
             if (!loopStack_.empty()) jumpTo(loopStack_.back().first);
             break;

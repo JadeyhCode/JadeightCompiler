@@ -420,6 +420,21 @@ DeclPtr Parser::parseExtern() {
 StmtPtr Parser::parseStmt() {
     const Token& t = peek();
     if (t.kind == Tok::LBrace) return parseBlock();
+    // C 标签 name:
+    if (t.kind == Tok::Ident && at(Tok::Colon, 1) && t.text != "case" && t.text != "default") {
+        auto s = std::make_unique<Stmt>(StmtKind::Label, t.loc);
+        s->jumpLabel = t.text;
+        next(); next();
+        return s;
+    }
+    // C goto name;
+    if (t.kind == Tok::Ident && t.text == "goto") {
+        auto s = std::make_unique<Stmt>(StmtKind::Goto, next().loc);
+        if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected label name"); ok_ = false; return nullptr; }
+        s->jumpLabel = next().text;
+        expect(Tok::Semicolon, "';'");
+        return s;
+    }
     if (t.kind == Tok::Ident && t.text == "switch") return parseSwitch();
     if (t.kind == Tok::KwIf) return parseIf();
     if (t.kind == Tok::KwTry) return parseTry();

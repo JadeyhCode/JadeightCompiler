@@ -216,7 +216,10 @@ private:
     void emitEcs(Expr* e, FuncInstance* inst, const std::string& name, const std::string& tmpl);
     void worldAddr(uint64_t off);
 
-    std::vector<std::pair<std::string, std::string>> loopStack_;  // break, continue
+    std::vector<std::pair<std::string, std::string>> loopStack_;
+    std::map<std::string, std::string> gotoLabels_;   // C 标签 → 字节码标签
+    std::set<std::string> definedLabels_;
+    void collectLabels(Stmt* s, FuncInstance* inst);  // break, continue
 };
 
 } // namespace j8
