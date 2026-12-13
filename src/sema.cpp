@@ -559,10 +559,7 @@ void Sema::buildTables() {
                 functions[d->name] = sym;
                 break;
             }            case DeclKind::Function: {
-                if (d->isVariadic) {
-                    Diag::error(d->loc, "可变参数 (…) 暂不支持：需要双帧调用约定（语法与 va_arg 内建已就绪）");
-                    d->isVariadic = false;
-                }
+                // 诊断：允许可变参数
                 FuncSym sym;
                 sym.name = d->name;
                 sym.decl = d.get();

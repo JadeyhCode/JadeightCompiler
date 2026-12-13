@@ -975,6 +975,8 @@ void CodeGen::emitVariadicCall(FuncInstance* callee, std::vector<ExprPtr>& args,
         storePtr(2, 8, tempOffset(inst, 1));
     }
     // 4) 调用窗口：固定参数 + __va 块指针
+    // 注意：SCOPE_PUSH 之后帧基址改变，必须在压栈前把块指针取进寄存器
+    loadSlot(3, 8, bslot);
     ins(OP_SCOPE_PUSH, "", "call " + callee->key);
     if (callee->retBytes > 0) {
         ins(OP_STACK_ALLOC, std::to_string(callee->retBytes), "ret area");
@@ -986,8 +988,7 @@ void CodeGen::emitVariadicCall(FuncInstance* callee, std::vector<ExprPtr>& args,
         if (w <= 0) w = 8;
         pushReg(4 + static_cast<int>(i), w);
     }
-    loadSlot(0, 8, bslot);
-    pushReg(0, 8);                        // __va
+    pushReg(3, 8);                        // __va（压栈前取自帧槽的块指针）
     const int pushedBytes = callee->paramBytes;   // 含 __va（8B）
     const int frameAbove = callee->retBytes + pushedBytes;
     if (frameAbove) { ins(OP_STACK_MOVE, std::to_string(frameAbove), "frame base"); em_.popD(frameAbove); }
