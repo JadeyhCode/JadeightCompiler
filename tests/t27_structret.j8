@@ -8,6 +8,14 @@ struct Pt mk(u32 v) {
     return p;
 }
 
+struct Pt gpt;
+
+struct Pt mkg(u32 v) {
+    gpt.x = v;
+    gpt.y = v * 2;
+    return gpt;
+}
+
 struct Pt addp(struct Pt a, struct Pt b) {
     struct Pt r;
     r.x = a.x + b.x;
@@ -24,4 +32,7 @@ void main() {
     struct Pt c = addp(a, b);
     print(c.x);
     print(c.y);
+    struct Pt d = mkg(4);
+    print(d.x);
+    print(d.y);
 }

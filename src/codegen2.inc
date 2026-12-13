@@ -160,6 +160,10 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
                     // 全局数组：值是首元素地址（地址已在栈上）
                     break;
                 }
+                if (t->isStruct()) {
+                    // 全局结构体：值也是地址（与本地结构体的 LEA 语义一致）
+                    break;
+                }
                 int w = typeWidth(t);
                 if (w <= 0) w = 8;
                 popReg(0, 8);
