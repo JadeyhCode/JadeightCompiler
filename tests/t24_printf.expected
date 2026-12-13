@@ -4,3 +4,4 @@ str=hello int=99
 float=3.500
 noarg
 c=A u=42 o=10
+w=[   42][  7][9]

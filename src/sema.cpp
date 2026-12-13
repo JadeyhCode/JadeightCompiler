@@ -508,6 +508,22 @@ void Sema::buildHelpers() {
         if (pr) for (auto& dd : pr->decls) prog_->decls.push_back(std::move(dd));
     }
 
+    // __pwdec：十进制宽度（右对齐空格填充）
+    {
+        std::string src =
+            "void __pwdec(u64 w, u64 v) {"
+            "  u64 d = 1; u64 t = v;"
+            "  while (t >= 10) { t = t / 10; d = d + 1; }"
+            "  while (d < w) { printc(' '); d = d + 1; }"
+            "  __print_u64(v);"
+            "}";
+        Lexer lex(src);
+        auto toks = lex.tokenize();
+        Parser p2(std::move(toks));
+        auto pr = p2.parseProgram();
+        if (pr) for (auto& dd : pr->decls) prog_->decls.push_back(std::move(dd));
+    }
+
     // __print_oct：八进制逐位打印
     {
         std::string src =
@@ -1031,14 +1047,30 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                     if (fmt[i] != '%') { text += fmt[i]; continue; }
                     if (i + 1 < fmt.size() && fmt[i + 1] == '%') { text += '%'; ++i; continue; }
                     size_t j = i + 1;
+                    int width = 0;
+                    while (j < fmt.size() && fmt[j] >= '0' && fmt[j] <= '9') {
+                        width = width * 10 + (fmt[j] - '0');
+                        ++j;
+                    }
+                    if (j < fmt.size() && fmt[j] == '.') {
+                        ++j;
+                        while (j < fmt.size() && fmt[j] >= '0' && fmt[j] <= '9') ++j;
+                    }
                     while (j < fmt.size() && (fmt[j] == 'l' || fmt[j] == 'z' || fmt[j] == 'h')) ++j;
                     if (j >= fmt.size()) { text += fmt[i]; break; }
                     const char spec = fmt[j];
                     flushText();
                     if (ai >= call->args.size()) { Diag::error(call->loc, "printf 实参不足"); return false; }
                     auto c2 = std::make_unique<Expr>(ExprKind::Call, call->loc);
+                    const bool decSpec = (spec == 'd' || spec == 'i' || spec == 'u');
                     c2->callee = (spec == 'x' || spec == 'X' || spec == 'p') ? "__phex"
-                              : (spec == 'o') ? "__poct" : "__pval";
+                              : (spec == 'o') ? "__poct"
+                              : (width > 0 && decSpec) ? "__pwdec" : "__pval";
+                    if (width > 0 && decSpec) {
+                        auto wE = std::make_unique<Expr>(ExprKind::IntLit, call->loc);
+                        wE->intVal = static_cast<uint64_t>(width);
+                        c2->args.push_back(std::move(wE));
+                    }
                     c2->args.push_back(std::move(call->args[ai]));
                     auto st = std::make_unique<Stmt>(StmtKind::ExprStmt, call->loc);
                     st->expr = std::move(c2);
@@ -1853,6 +1885,11 @@ Type* Sema::checkBuiltin(Expr* e, FuncInstance* inst, const std::string& name) {
         }
         return Type::make(TypeKind::U64);
     }
+    if (name == "__pwdec") {
+        arg(0); arg(1);
+        e->type = Type::make(TypeKind::Void);
+        return e->type;
+    }
     if (name == "__ptext" || name == "__pval" || name == "__phex" || name == "__poct") {
         arg(0);
         e->type = Type::make(TypeKind::Void);
@@ -2083,7 +2120,7 @@ bool Sema::run() {
     // 预实例化 helper（codegen 调用它们时不再新建实例）
     static const char* helperNames[] = {
         "__print_u32", "__print_u64", "__print_i64", "__print_f64",
-        "__print_str", "__print_bool", "__print_hex", "__print_oct",
+        "__print_str", "__print_bool", "__print_hex", "__print_oct", "__pwdec",
         "__f64_from_u64", "__f64_from_i64", "__u64_from_f64", "__i64_from_f64",
     };
     for (const char* hn : helperNames) getInstance(hn, {});

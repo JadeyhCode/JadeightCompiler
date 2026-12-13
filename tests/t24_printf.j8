@@ -7,4 +7,5 @@ void main() {
     printf("float=%f\n", 3.5);
     printf("noarg\n");
     printf("c=%c u=%u o=%o\n", 'A', 42, 8);
+    printf("w=[%5d][%3d][%d]\n", 42, 7, 9);
 }
