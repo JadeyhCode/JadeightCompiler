@@ -488,6 +488,12 @@ StmtPtr Parser::parseStmt() {
         // 需要前瞻：Type Ident (;|=|,)
         const Token& t2 = peek(1);
         if (t2.kind == Tok::Ident) return parseVarDecl(false);
+        // C 风格指针声明：Type* name（含 void*）
+        if (t2.kind == Tok::Star) {
+            size_t k = 1;
+            while (at(Tok::Star, k)) ++k;
+            if (at(Tok::Ident, k)) return parseVarDecl(false);
+        }
         if (t2.kind == Tok::LParen && at(Tok::Star, 2) && at(Tok::Ident, 3)) return parseVarDecl(false);
         if (t2.kind == Tok::KwEnt && peek(2).kind == Tok::Ident) { next(); return parseVarDecl(false); }
     }
