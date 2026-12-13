@@ -163,11 +163,6 @@ static bool stmtHasStaticLocal(const Stmt* st) {
     for (auto& c : st->cases) if (stmtHasStaticLocal(c.body.get())) return true;
     return stmtHasStaticLocal(st->defaultBody.get());
 }
-static bool programHasStaticLocals(const Program* prog) {
-    if (!prog) return false;
-    for (auto& d : prog->decls) if (d && stmtHasStaticLocal(d->body.get())) return true;
-    return false;
-}
 
 // #if 条件表达式求值器（递归下降：|| && == != < <= > >= + - * / % ! 括号、defined(X)、宏值）
 struct CondEval {
