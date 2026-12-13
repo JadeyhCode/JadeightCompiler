@@ -61,8 +61,8 @@ std::string hexEscape(const std::vector<uint8_t>& b) {
 
 class Emitter {
 public:
-    Emitter(const ModuleImage& img, const std::vector<std::string>& ext)
-        : img_(img), ext_(ext) {}
+    Emitter(const ModuleImage& img, const std::vector<std::string>& ext, const std::string& triple)
+        : img_(img), ext_(ext), triple_(triple) {}
 
     bool run(std::string& out, std::string& err) {
         if (getenv("J8_AOT_DUMP")) {
@@ -88,6 +88,7 @@ public:
 private:
     const ModuleImage& img_;
     const std::vector<std::string>& ext_;
+    const std::string& triple_;
     std::ostringstream ir_;
     std::string err_;
     std::ostringstream fn_;
@@ -169,7 +170,7 @@ private:
 
     void emitHeader() {
         ir_ << "; AOT 产物 —— j8c 从 v3 字节码翻译到 LLVM IR，由 llc -O3 生成本地代码\n";
-        ir_ << "target triple = \"x86_64-pc-linux-gnu\"\n\n";
+        ir_ << "target triple = \"" << triple_ << "\"\n\n";
         ir_ << "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n";
     ir_ << "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n";
         ir_ << "declare void @j8_print(i32, i64)\n";
@@ -929,8 +930,8 @@ private:
 }  // namespace
 
 bool emitAotIR(const ModuleImage& img, const std::vector<std::string>& externNames,
-               std::string& ir, std::string& err) {
-    Emitter e(img, externNames);
+               const std::string& triple, std::string& ir, std::string& err) {
+    Emitter e(img, externNames, triple);
     return e.run(ir, err);
 }
 

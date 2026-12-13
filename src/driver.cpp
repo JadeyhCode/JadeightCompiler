@@ -37,10 +37,84 @@ static void usage(const char* prog) {
               << "  --bundle-lib NAME=TAG:FILE   把某平台的预编译库打进产物（可多次）\n"
               << "  --bundle-url NAME=TAG:URL    库缺失时的下载地址（可多次，TAG 可为 any）\n"
               << "  --bundle-require NAME        运行期必须解析成功的库组（可多次/逗号分隔）\n"
-              << "  --aot               提前编译：v3 字节码 → LLVM IR → llc -O3 → 原生可执行文件\n"
+              << "  --aot               提前编译：v3 字节码 → LLVM IR → opt -O3 → llc → 原生可执行文件\n"
+              << "  --aot-target TAG    为指定平台交叉编译 AOT（可多次；见 #targets 指令）\n"
               << "  -v / --verbose     详细输出\n"
               << "  --dump-ast         打印 AST\n";
 }
+
+// ---------------- 模块级构建指令 ----------------
+//   #targets linux-x86_64, windows-x86_64     // 为这些平台各产一份 AOT
+//   #portable bc | j8x | none                 // 是否同时产可移植字节码/打包
+// 只允许出现在文件开头（可夹杂空行）；处理时用空格覆盖，保持行号不变。
+namespace {
+struct AotTarget { const char* tag; const char* triple; };
+constexpr AotTarget kAotTargets[] = {
+    {"linux-x86_64", "x86_64-pc-linux-gnu"},
+    {"linux-arm64", "aarch64-linux-gnu"},
+    {"windows-x86_64", "x86_64-pc-windows-msvc"},
+    {"macos-arm64", "arm64-apple-macosx11.0.0"},
+    {"macos-x86_64", "x86_64-apple-macosx10.15.0"},
+};
+const char* tripleOf(const std::string& tag) {
+    for (auto& t : kAotTargets) if (tag == t.tag) return t.triple;
+    return nullptr;
+}
+std::string hostTag() {
+#if defined(_WIN32) && defined(_M_X64)
+    return "windows-x86_64";
+#elif defined(__APPLE__) && defined(__aarch64__)
+    return "macos-arm64";
+#elif defined(__APPLE__) && defined(__x86_64__)
+    return "macos-x86_64";
+#elif defined(__linux__) && defined(__aarch64__)
+    return "linux-arm64";
+#elif defined(__linux__) && defined(__x86_64__)
+    return "linux-x86_64";
+#else
+    return "linux-x86_64";
+#endif
+}
+
+std::string trimStr(const std::string& v) {
+    size_t a = v.find_first_not_of(" \t\r");
+    if (a == std::string::npos) return {};
+    size_t z = v.find_last_not_of(" \t\r");
+    return v.substr(a, z - a + 1);
+}
+
+bool parseModuleDirectives(std::string& src, std::vector<std::string>& targets,
+                           std::string& portable, std::string& err) {
+    size_t pos = 0;
+    while (pos < src.size()) {
+        size_t eol = src.find('\n', pos);
+        if (eol == std::string::npos) eol = src.size();
+        const std::string line = src.substr(pos, eol - pos);
+        const std::string t = trimStr(line);
+        if (t.empty()) { pos = eol + 1; continue; }
+        if (t[0] != '#') break;                 // 指令区结束
+        if (t.rfind("#targets", 0) == 0) {
+            std::string rest = t.substr(8);
+            size_t s2 = 0;
+            while (s2 <= rest.size()) {
+                size_t c = rest.find(',', s2);
+                const std::string one = trimStr(rest.substr(s2, c == std::string::npos ? std::string::npos : c - s2));
+                if (!one.empty()) targets.push_back(one);
+                if (c == std::string::npos) break;
+                s2 = c + 1;
+            }
+        } else if (t.rfind("#portable", 0) == 0) {
+            portable = trimStr(t.substr(9));
+        } else {
+            err = "未知的模块指令: " + t;
+            return false;
+        }
+        for (size_t k = pos; k < eol; ++k) src[k] = ' ';   // 覆盖成空格，保留行号
+        pos = eol + 1;
+    }
+    return true;
+}
+} // namespace
 
 // 类型名 → manifest 类型名（ptr 归一化）
 static std::string manifestType(const std::string& t) {
@@ -71,6 +145,7 @@ int main(int argc, char* argv[]) {
     timer.on = getenv("J8C_PROFILE") != nullptr;
     std::string input, output, externsPath;
     bool verbose = false, dumpAst = false, aot = false;
+    std::vector<std::string> aotTargetsCmd;
     std::vector<jadeight::BundleLib> bundleLibs;
     std::vector<jadeight::BundleUrl> bundleUrls;
     std::vector<std::string> bundleRequire;
@@ -104,6 +179,8 @@ int main(int argc, char* argv[]) {
         else if (a == "-v" || a == "--verbose") verbose = true;
         else if (a == "--dump-ast") dumpAst = true;
         else if (a == "--aot") aot = true;
+        else if (a == "--aot-target" && i + 1 < argc) aotTargetsCmd.push_back(argv[++i]);
+        else if (a.rfind("--aot-target=", 0) == 0) aotTargetsCmd.push_back(a.substr(13));
         else if (a == "--bundle-lib" && i + 1 < argc) {
             std::string name, tag, path;
             if (!splitSpec(argv[++i], name, tag, path)) { std::cerr << "j8c: --bundle-lib 需要 NAME=TAG:FILE\n"; return 1; }
@@ -153,6 +230,23 @@ int main(int argc, char* argv[]) {
     ss << in.rdbuf();
     std::string src = ss.str();
 
+    // 模块级构建指令（#targets / #portable）
+    std::vector<std::string> modTargets;
+    std::string portable;
+    {
+        std::string derr;
+        if (!parseModuleDirectives(src, modTargets, portable, derr)) {
+            std::cerr << "j8c: " << derr << "\n";
+            return 1;
+        }
+        if (!portable.empty() && portable != "bc" && portable != "j8x" && portable != "none") {
+            std::cerr << "j8c: #portable 只能是 bc / j8x / none\n";
+            return 1;
+        }
+        for (auto& t : modTargets)
+            if (!tripleOf(t)) { std::cerr << "j8c: 未知目标平台 " << t << "\n"; return 1; }
+    }
+
     // 词法
     timer.tick("read");
     Lexer lexer(src);
@@ -201,15 +295,24 @@ int main(int argc, char* argv[]) {
     }
 
     timer.tick("codegen");
-    if (output.empty()) {
-        size_t dot = input.rfind('.');
-        const bool bundleOut = !bundleLibs.empty() || !bundleUrls.empty() || !bundleRequire.empty();
-        output = (dot != std::string::npos) ? input.substr(0, dot) : input;
-        if (!aot) output += bundleOut ? ".j8x" : ".bc";
-    }
+    // ---------------- 产物布局 ----------------
+    std::string stem = input;
+    { size_t dot = stem.rfind('.'); if (dot != std::string::npos) stem = stem.substr(0, dot); }
+    std::vector<std::string> targets = modTargets;
+    for (auto& t : aotTargetsCmd) targets.push_back(t);
+    for (auto& t : targets)
+        if (!tripleOf(t)) { std::cerr << "j8c: 未知目标平台 " << t << "\n"; return 1; }
+    const bool bundleCfg = !bundleLibs.empty() || !bundleUrls.empty() || !bundleRequire.empty();
+    const bool explicitTargets = !targets.empty();
+    const bool wantAot = aot || explicitTargets;
+    const bool bundleOut = bundleCfg || portable == "j8x";
+    const bool writePortable = (portable == "bc" || portable == "j8x") ? true
+                             : (portable == "none") ? false
+                             : !wantAot;
+    const std::string baseOut = output.empty() ? stem : output;
+    const std::string bcOut = output.empty() ? (stem + (bundleOut ? ".j8x" : ".bc")) : output;
 
-    // 提前编译：模块 → LLVM IR → llc -O3 → 目标文件 → 与 j8rt.c 链接成可执行文件
-    if (aot) {
+    if (wantAot) {
         std::cerr << "j8c: 注意：--aot 仍属实验特性（CALL_IND / 原子 / 异常暂不支持，"
                      "见 docs/04 的 AOT 一节）；提交可执行文件前请用 j8run 对照验证。\n";
         jadeight::ModuleImage img;
@@ -221,45 +324,69 @@ int main(int argc, char* argv[]) {
             img.funcs.pop_back();
         std::vector<std::string> extNames;
         for (auto* d : sema.externs) extNames.push_back(d->name);
-        std::string ir, aerr;
-        if (!j8::emitAotIR(img, extNames, ir, aerr)) {
-            std::cerr << "j8c: AOT 失败：" << aerr << "\n";
-            return 1;
-        }
-        const std::string llPath = output + ".ll";
-        const std::string objPath = output + ".o";
-        {
-            std::ofstream out(llPath);
-            if (!out) { std::cerr << "j8c: 无法写入 " << llPath << "\n"; return 1; }
-            out << ir;
-        }
         auto run = [&](const std::string& cmd) {
             if (verbose) std::cerr << "j8c: " << cmd << "\n";
             return std::system(cmd.c_str());
         };
-        // 先跑完整 -O3 管线：llc 自带的 -O3 不做 mem2reg/SROA，
-        // 帧槽/寄存器的 alloca 会全部留在内存里（性能差 3 倍）。
-        const std::string optPath = output + ".opt.ll";
-        const std::string llc = "llc-14";
-        // 默认跑完整 -O3 管线：llc 自带的 -O3 不做 mem2reg/SROA，
-        // 帧槽/寄存器的 alloca 会全部留在内存里（性能差 2.4 倍）。
-        // J8C_AOT_NO_OPT=1 可退回仅 llc（对照/缺 opt-14 时）。
-        const bool wantOpt = std::getenv("J8C_AOT_NO_OPT") == nullptr;
-        const bool optOk = wantOpt && run("opt-14 -opaque-pointers -O3 '" + llPath + "' -o '" + optPath + "'") == 0;
-        const std::string inIr = optOk ? optPath : llPath;
-        if (run(llc + " -opaque-pointers -relocation-model=pic -O3 -filetype=obj '" + inIr + "' -o '" + objPath + "'") != 0) {
-            std::cerr << "j8c: llc-14 失败（需要 llvm-14；IR 保留在 " << llPath << "）\n";
-            return 1;
+        const std::string host = hostTag();
+        std::vector<std::pair<std::string, std::string>> jobs;   // tag, triple
+        if (explicitTargets) {
+            for (auto& t : targets) jobs.emplace_back(t, tripleOf(t));
+        } else {
+            jobs.emplace_back(host, tripleOf(host));
         }
-        const std::string rt = std::string(J8_RUNTIME_DIR) + "/j8rt.c";
-        if (run("gcc -O2 -s -Wl,--gc-sections -o '" + output + "' '" + objPath + "' '" + rt + "' -lm -ldl") != 0) {
-            std::cerr << "j8c: 链接失败（运行时 " << rt << "）\n";
-            return 1;
+        bool failed = false;
+        for (auto& job : jobs) {
+            const std::string& tag = job.first;
+            const std::string& triple = job.second;
+            const std::string outPath = explicitTargets ? (baseOut + "-" + tag) : baseOut;
+            std::string ir, aerr;
+            if (!j8::emitAotIR(img, extNames, triple, ir, aerr)) {
+                std::cerr << "j8c: AOT(" << tag << ") 失败：" << aerr << "\n";
+                failed = true;
+                continue;
+            }
+            const std::string llPath = outPath + ".ll";
+            const std::string objPath = outPath + ".o";
+            {
+                std::ofstream out(llPath);
+                if (!out) { std::cerr << "j8c: 无法写入 " << llPath << "\n"; failed = true; continue; }
+                out << ir;
+            }
+            // 完整 -O3 管线：llc 自带的 -O3 不做 mem2reg/SROA
+            const std::string optPath = outPath + ".opt.ll";
+            const std::string llc = "llc-14";
+            const bool wantOpt = std::getenv("J8C_AOT_NO_OPT") == nullptr;
+            const bool optOk = wantOpt && run("opt-14 -opaque-pointers -O3 '" + llPath + "' -o '" + optPath + "'") == 0;
+            const std::string inIr = optOk ? optPath : llPath;
+            if (run(llc + " -opaque-pointers -relocation-model=pic -O3 -filetype=obj '" + inIr + "' -o '" + objPath + "'") != 0) {
+                std::cerr << "j8c: llc-14 失败（需要 llvm-14；IR 保留在 " << llPath << "）\n";
+                failed = true;
+                continue;
+            }
+            if (tag != host) {
+                std::cerr << "j8c: 目标 " << tag << " 需要交叉工具链；已生成目标文件 " << objPath
+                          << "（IR: " << llPath << "），未链接\n";
+                if (optOk) std::remove(optPath.c_str());
+                continue;
+            }
+            const std::string rt = std::string(J8_RUNTIME_DIR) + "/j8rt.c";
+            if (run("gcc -O2 -s -Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "' -lm -ldl") != 0) {
+                std::cerr << "j8c: 链接失败（运行时 " << rt << "）\n";
+                failed = true;
+                continue;
+            }
+            std::remove(objPath.c_str());
+            if (optOk) std::remove(optPath.c_str());
+            if (verbose) std::cerr << "j8c: AOT 产物 " << outPath << "（" << tag << "，IR: " << llPath << "）\n";
         }
-        if (verbose) std::cerr << "j8c: AOT 产物 " << output << "（IR: " << llPath << "）\n";
-        std::remove(objPath.c_str());
-        if (optOk) std::remove(optPath.c_str());
-        return 0;
+        if (!writePortable) return failed ? 1 : 0;
+        output = bcOut;   // 继续写可移植产物
+    } else if (!writePortable) {
+        std::cerr << "j8c: #portable none 且没有 AOT 目标：不会产出任何文件\n";
+        return 1;
+    } else if (output.empty()) {
+        output = bcOut;
     }
 
     // 写 .bc —— ISA v4 模块格式（magic "J3BC"：函数目录 + 连续码流）
