@@ -267,6 +267,27 @@ std::unique_ptr<Program> Parser::parseProgram() {
             }
             std::string tn; Type* res = nullptr;
             if (!parseTypeName(tn, res)) { ok_ = false; break; }
+            // 函数指针 typedef：typedef Ret (*Name)(P1, P2);
+            if (at(Tok::LParen) && at(Tok::Star, 1)) {
+                next(); next();
+                if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected typedef name"); ok_ = false; break; }
+                const std::string alias = next().text;
+                if (!expect(Tok::RParen, "')'")) break;
+                std::vector<std::string> params;
+                if (expect(Tok::LParen, "'('")) {
+                    while (!at(Tok::RParen) && !at(Tok::End)) {
+                        std::string ptn; Type* pt = nullptr;
+                        if (!parseTypeName(ptn, pt)) break;
+                        params.push_back(ptn);
+                        if (!accept(Tok::Comma)) break;
+                    }
+                    expect(Tok::RParen, "')'");
+                }
+                expect(Tok::Semicolon, "';'");
+                fnPtrTypedefs_[alias] = {tn, params};
+                if (!ok_) break;
+                continue;
+            }
             if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected typedef name"); ok_ = false; break; }
             const std::string alias = next().text;
             expect(Tok::Semicolon, "';'");
@@ -864,6 +885,23 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
     if (!parseTypeName(s->varDecl->typeName, s->varDecl->type)) {
         ok_ = false;
         return nullptr;
+    }
+    // 函数指针 typedef 变量：BinOp op = add;
+    {
+        auto fpt = fnPtrTypedefs_.find(s->varDecl->typeName);
+        if (fpt != fnPtrTypedefs_.end() && at(Tok::Ident)) {
+            s->varDecl->name = next().text;
+            s->varDecl->isFnPtr = true;
+            s->varDecl->fnRetTypeName = fpt->second.first;
+            s->varDecl->fnParamTypeNames = fpt->second.second;
+            if (accept(Tok::LBracket)) {   // 函数指针数组：BinOp ops[3];
+                if (at(Tok::Int)) s->varDecl->arraySize = static_cast<int>(next().intVal);
+                expect(Tok::RBracket, "']'");
+            }
+            if (accept(Tok::Assign)) s->varDecl->init = parseExpr();
+            expect(Tok::Semicolon, "';'");
+            return s;
+        }
     }
     // 函数指针声明：T (*name)(P1, P2)
     if (at(Tok::LParen) && at(Tok::Star, 1)) {
