@@ -1063,16 +1063,17 @@ void CodeGen::emitStaticCall(FuncInstance* callee, std::vector<ExprPtr>& args, F
         Diag::error({0, 0}, "internal: too many arguments (>8)");
         return;
     }
-    // 参数在 SCOPE_PUSH 前求值（用调用者的 base），存入 R4+i
+    // 参数在 SCOPE_PUSH 前求值：先全部压栈（嵌套调用不会互相覆盖 R4+），再逆序弹入 R4+i
     for (size_t i = 0; i < args.size(); ++i) {
         emitExpr(args[i].get(), inst);
+        if (i < callee->paramTypes.size()) coerceOnStack(args[i]->type, callee->paramTypes[i], inst);
+        else coerceOnStack(args[i]->type, Type::make(TypeKind::U64), inst);
+    }
+    for (size_t i = args.size(); i-- > 0;) {
         int w = 8;
         if (i < callee->paramTypes.size()) {
-            coerceOnStack(args[i]->type, callee->paramTypes[i], inst);
             Type* pt = callee->paramTypes[i];
             w = pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt));
-        } else {
-            coerceOnStack(args[i]->type, Type::make(TypeKind::U64), inst);
         }
         if (w <= 0) w = 8;
         popReg(4 + static_cast<int>(i), w);
