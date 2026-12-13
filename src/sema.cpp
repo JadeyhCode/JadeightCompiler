@@ -508,6 +508,23 @@ void Sema::buildHelpers() {
         if (pr) for (auto& dd : pr->decls) prog_->decls.push_back(std::move(dd));
     }
 
+    // __print_oct：八进制逐位打印
+    {
+        std::string src =
+            "void __print_oct(u64 v) {"
+            "  if (v == 0) { printc('0'); return; }"
+            "  u64 d[24];"
+            "  u32 n = 0;"
+            "  while (v != 0) { d[n] = v & 7; v = v >> 3; n = n + 1; }"
+            "  while (n > 0) { n = n - 1; printc((u8)(d[n] + 48)); }"
+            "}";
+        Lexer lex(src);
+        auto toks = lex.tokenize();
+        Parser p2(std::move(toks));
+        auto pr = p2.parseProgram();
+        if (pr) for (auto& dd : pr->decls) prog_->decls.push_back(std::move(dd));
+    }
+
     // 数值转换 helper
     addFn("__f64_from_u64", "f64", {{"v", "u64"}}, ab.block(
         ab.varDecl("u32", "hi", ab.cast("u32", ab.bin(BinaryOp::Shr, ab.var("v"), ab.intLit(32)))),
@@ -1020,7 +1037,8 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                     flushText();
                     if (ai >= call->args.size()) { Diag::error(call->loc, "printf 实参不足"); return false; }
                     auto c2 = std::make_unique<Expr>(ExprKind::Call, call->loc);
-                    c2->callee = (spec == 'x' || spec == 'X' || spec == 'p') ? "__phex" : "__pval";
+                    c2->callee = (spec == 'x' || spec == 'X' || spec == 'p') ? "__phex"
+                              : (spec == 'o') ? "__poct" : "__pval";
                     c2->args.push_back(std::move(call->args[ai]));
                     auto st = std::make_unique<Stmt>(StmtKind::ExprStmt, call->loc);
                     st->expr = std::move(c2);
@@ -1835,7 +1853,7 @@ Type* Sema::checkBuiltin(Expr* e, FuncInstance* inst, const std::string& name) {
         }
         return Type::make(TypeKind::U64);
     }
-    if (name == "__ptext" || name == "__pval" || name == "__phex") {
+    if (name == "__ptext" || name == "__pval" || name == "__phex" || name == "__poct") {
         arg(0);
         e->type = Type::make(TypeKind::Void);
         return e->type;
@@ -2065,7 +2083,7 @@ bool Sema::run() {
     // 预实例化 helper（codegen 调用它们时不再新建实例）
     static const char* helperNames[] = {
         "__print_u32", "__print_u64", "__print_i64", "__print_f64",
-        "__print_str", "__print_bool", "__print_hex",
+        "__print_str", "__print_bool", "__print_hex", "__print_oct",
         "__f64_from_u64", "__f64_from_i64", "__u64_from_f64", "__i64_from_f64",
     };
     for (const char* hn : helperNames) getInstance(hn, {});

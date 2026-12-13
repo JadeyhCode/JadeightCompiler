@@ -6,4 +6,5 @@ void main() {
     printf("100%% done, hex=%x\n", 255);
     printf("float=%f\n", 3.5);
     printf("noarg\n");
+    printf("c=%c u=%u o=%o\n", 'A', 42, 8);
 }

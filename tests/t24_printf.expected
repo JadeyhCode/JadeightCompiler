@@ -3,3 +3,4 @@ str=hello int=99
 100% done, hex=ff
 float=3.500
 noarg
+c=A u=42 o=10

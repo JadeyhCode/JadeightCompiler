@@ -1398,6 +1398,12 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
             default: em_.popD(8); return;
         }
     }
+    if (name == "__poct") {
+        emitExpr(e->args[0].get(), inst);
+        coerceOnStack(e->args[0]->type, Type::make(TypeKind::U64), inst);
+        callHelper("__print_oct", 8, inst);
+        return;
+    }
     if (name == "__phex") {
         emitExpr(e->args[0].get(), inst);
         coerceOnStack(e->args[0]->type, Type::make(TypeKind::U64), inst);
