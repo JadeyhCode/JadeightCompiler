@@ -41,6 +41,7 @@ static void usage(const char* prog) {
               << "  --bundle-require NAME        运行期必须解析成功的库组（可多次/逗号分隔）\n"
               << "  --aot               提前编译：v3 字节码 → LLVM IR → opt -O3 → llc → 原生可执行文件\n"
               << "  --aot-target TAG    为指定平台交叉编译 AOT（可多次；见 #targets 指令）\n"
+              << "  --link-stdlib      AOT 链接时强制加入 libj8std.a（默认只在引用 jadure_*/tvg_* extern 时自动加）\n"
               << "  -v / --verbose     详细输出\n"
               << "  --dump-ast         打印 AST\n";
 }
@@ -767,7 +768,7 @@ int main(int argc, char* argv[]) {
     std::string findRefsName;
     std::string renameOld, renameNew;
     bool renameWrite = false;
-    bool verbose = false, dumpAst = false, aot = false;
+    bool verbose = false, dumpAst = false, aot = false, forceStdlib = false;
     std::vector<std::string> aotTargetsCmd;
     std::vector<jadeight::BundleLib> bundleLibs;
     std::vector<jadeight::BundleUrl> bundleUrls;
@@ -802,6 +803,7 @@ int main(int argc, char* argv[]) {
         else if (a == "-v" || a == "--verbose") verbose = true;
         else if (a == "--dump-ast") dumpAst = true;
         else if (a == "--aot") aot = true;
+        else if (a == "--link-stdlib") forceStdlib = true;
         else if (a == "--aot-target" && i + 1 < argc) aotTargetsCmd.push_back(argv[++i]);
         else if (a.rfind("--aot-target=", 0) == 0) aotTargetsCmd.push_back(a.substr(13));
         else if (a == "--bundle-lib" && i + 1 < argc) {
@@ -1136,7 +1138,7 @@ int main(int argc, char* argv[]) {
             const char* strip = std::getenv("J8C_AOT_SYM") ? "" : "-s ";
             // 用到标准库 FFI（<jadure.h>/<tvg.h>）时链接 libj8std.a（Jadure 是 C++ + zlib）
             std::string stdLink;
-            if (usesStdlib) {
+            if (usesStdlib || forceStdlib) {
                 std::ifstream chk(J8_STDLIB_A, std::ios::binary);
                 if (chk.good()) stdLink = std::string(" '") + J8_STDLIB_A + "' -lstdc++ -lz";
                 else std::cerr << "j8c: 警告：找不到标准库 " << J8_STDLIB_A << "（请先构建 j8std_static）\n";

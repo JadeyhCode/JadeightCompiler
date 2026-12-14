@@ -229,24 +229,36 @@ void CodeGen::planStatics() {
         for (Decl* gd : sema_->globalDecls) {
             if (!gd || gd->name != gname || (!gd->init && gd->fieldInits.empty())) continue;
             if (!gd->fieldInits.empty()) {
-                const int n = gd->arraySize > 0 ? gd->arraySize : static_cast<int>(gd->fieldInits.size());
-                const int ew = n > 0 ? w / n : 1;
-                int k2 = 0;
-                for (auto& fi : gd->fieldInits) {
-                    if (k2 >= n) break;
+                auto writeConst = [&](int at, int maxW, Expr* fi) {
                     uint64_t litv = 0;
                     bool have = false;
                     if (fi->constVal && fi->constVal->valid) { litv = fi->constVal->i; have = true; }
                     else if (fi->kind == ExprKind::IntLit) { litv = fi->intVal; have = true; }
                     else if (fi->kind == ExprKind::CharLit) { litv = fi->intVal; have = true; }
-                    if (have) {
-                        const uint64_t v = litv;
-                        for (int b = 0; b < ew && b < 8; ++b) {
-                            const int at = k2 * ew + b;
-                            if (at < w) bytes[static_cast<size_t>(at)] = static_cast<uint8_t>((v >> (b * 8)) & 0xFF);
-                        }
+                    if (!have) return;
+                    for (int b = 0; b < maxW && b < 8; ++b) {
+                        const int pos = at + b;
+                        if (pos >= 0 && pos < w)
+                            bytes[static_cast<size_t>(pos)] = static_cast<uint8_t>((litv >> (b * 8)) & 0xFF);
                     }
-                    ++k2;
+                };
+                if (gd->arraySize > 0) {
+                    const int n = gd->arraySize;
+                    const int ew = n > 0 ? w / n : 1;
+                    int k2 = 0;
+                    for (auto& fi : gd->fieldInits) {
+                        if (k2 >= n) break;
+                        writeConst(k2 * ew, ew, fi.get());
+                        ++k2;
+                    }
+                } else {
+                    Type* gdt = sema_->resolveType(gd->retTypeName);
+                    if (gdt && gdt->isStruct() && sema_->structs.count(gdt->name)) {
+                        bool tooMany = false;
+                        auto plan = sema_->structInitPlan(sema_->structs.at(gdt->name), gd->fieldInits.size(), tooMany);
+                        for (size_t i = 0; i < gd->fieldInits.size() && i < plan.size(); ++i)
+                            writeConst(plan[i].offset, plan[i].width, gd->fieldInits[i].get());
+                    }
                 }
                 break;
             }
@@ -883,11 +895,15 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
                 }
             } else if (!vd->fieldInits.empty()) {
                 Decl* sd = sema_->structs[t->name];
-                for (size_t i = 0; i < vd->fieldInits.size() && i < sd->fields.size(); ++i) {
+                bool tooMany = false;
+                auto plan = sema_->structInitPlan(sd, vd->fieldInits.size(), tooMany);
+                for (size_t i = 0; i < vd->fieldInits.size() && i < plan.size(); ++i) {
                     emitExpr(vd->fieldInits[i].get(), inst);
-                    coerceOnStack(vd->fieldInits[i]->type, sema_->resolveType(sd->fields[i].typeName), inst);
-                    popReg(0, typeWidth(sema_->resolveType(sd->fields[i].typeName)));
-                    storeSlot(0, typeWidth(sema_->resolveType(sd->fields[i].typeName)), off + sd->fields[i].offset);
+                    coerceOnStack(vd->fieldInits[i]->type, plan[i].type, inst);
+                    int ew = plan[i].width > 0 ? plan[i].width : (typeWidth(plan[i].type) > 0 ? typeWidth(plan[i].type) : 8);
+                    if (ew > 8) ew = 8;
+                    popReg(0, ew);
+                    storeSlot(0, ew, off + plan[i].offset);
                 }
             } else if (vd->init && vd->init->kind == ExprKind::FuncAddr && !vd->init->closureCaps.empty()) {
                 // 闭包变量：env 块存放捕获值，变量本身是 {fn, env} 16 字节

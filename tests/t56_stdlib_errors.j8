@@ -1,0 +1,40 @@
+// t56: 标准库错误路径（Jadure 空句柄/坏数据、TinyVG 失败不写 out）
+#include <jadure.h>
+#include <tvg.h>
+void main() {
+    i32 w = 7;
+    i32 h = 7;
+    ptr bad = "not-a-jadure";
+    ptr px = jadure_decode_argb(bad, 12, &w, &h);
+    print(px == 0);
+    print(w);
+    print(h);
+    print(strlen(jadure_last_error()) > 0);
+    print(jadure_is_jadure(bad, 12));
+    u64 len = 99;
+    ptr e = jadure_image_encode(0, &len);
+    print(e == 0);
+    print(len);
+    print(strcmp(jadure_last_error(), "null image") == 0);
+    i32 w2 = 5;
+    i32 h2 = 5;
+    ptr r = jadure_image_rasterize(0, &w2, &h2);
+    print(r == 0);
+    print(w2);
+    print(h2);
+    jadure_image_fill_rect(0, 0, 0, 1, 1, 0);
+    print(strcmp(jadure_last_error(), "null image") == 0);
+    jadure_free_buffer(0);
+    print("free-ok");
+    tvg_image img;
+    img.pixels = 0;
+    img.width = 0;
+    img.height = 0;
+    i32 rc = tvg_render("bad-tvg", 7, 0, 0, 1, &img);
+    print(rc);
+    print(img.pixels == 0);
+    print(img.width);
+    print(img.height);
+    tvg_image_free(&img);
+    print("tvg-free-ok");
+}

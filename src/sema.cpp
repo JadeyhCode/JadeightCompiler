@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <sstream>
 
 namespace j8 {
@@ -218,6 +219,48 @@ static Type* fnPtrTypeOf(FuncInstance* fi) {
         return t;
     }
     return Type::makeFnPtr(fi->retType, fi->paramTypes);
+}
+
+std::vector<StructInitSlot> Sema::structInitPlan(Decl* sd, size_t nInit, bool& tooMany) {
+    std::vector<StructInitSlot> out;
+    tooMany = false;
+    size_t idx = 0;
+    std::function<void(Decl*, int)> walk = [&](Decl* d, int base) {
+        if (!d) return;
+        for (auto& f : d->fields) {
+            if (idx >= nInit) return;
+            Type* ft = resolveType(f.typeName);
+            const int es = sizeOf(ft);
+            if (f.arraySize > 0) {
+                for (int k = 0; k < f.arraySize && idx < nInit; ++k) {
+                    if (ft->isStruct()) {
+                        auto it = structs.find(ft->name);
+                        walk(it == structs.end() ? nullptr : it->second, base + f.offset + k * es);
+                    } else {
+                        StructInitSlot sl;
+                        sl.offset = base + f.offset + k * es;
+                        sl.width = es;
+                        sl.type = ft;
+                        out.push_back(sl);
+                        ++idx;
+                    }
+                }
+            } else if (ft->isStruct()) {
+                auto it = structs.find(ft->name);
+                walk(it == structs.end() ? nullptr : it->second, base + f.offset);
+            } else {
+                StructInitSlot sl;
+                sl.offset = base + f.offset;
+                sl.width = es;
+                sl.type = ft;
+                out.push_back(sl);
+                ++idx;
+            }
+        }
+    };
+    walk(sd, 0);
+    if (idx < nInit) tooMany = true;
+    return out;
 }
 
 Type* Sema::resolveType(const std::string& typeName, const std::map<std::string, Type*>* env) {
@@ -1577,11 +1620,23 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                     return false;
                 }
                 Decl* sd = structs[t->name];
-                if (vd->fieldInits.size() > sd->fields.size()) {
+                if (!sd) {
+                    Diag::error(s->loc, "unknown struct type '" + t->name + "'");
+                    return false;
+                }
+                bool tooMany = false;
+                auto plan = structInitPlan(sd, vd->fieldInits.size(), tooMany);
+                if (tooMany) {
                     Diag::error(s->loc, "too many initializers for struct '" + t->name + "'");
                     return false;
                 }
-                for (auto& fi : vd->fieldInits) checkExpr(fi.get(), inst);
+                for (size_t i = 0; i < vd->fieldInits.size() && i < plan.size(); ++i) {
+                    Type* it = checkExpr(vd->fieldInits[i].get(), inst);
+                    if (!checkAssignable(plan[i].type, it, s->loc)) {
+                        Diag::error(s->loc, "initializer " + std::to_string(i) +
+                                            " type mismatch in struct '" + t->name + "'");
+                    }
+                }
             } else if (vd->init && vd->init->kind == ExprKind::Lambda &&
                        (vd->isFnPtr || (t && t->isFnPtr()))) {
                 // 闭包字面量：按声明的函数指针签名合成顶层函数

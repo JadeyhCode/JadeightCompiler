@@ -303,6 +303,11 @@ bool Parser::parseFieldList(std::vector<Field>& out) {
     return true;
 }
 
+void Parser::beginFnScope(const std::vector<Param>& ps) {
+    varNames_.clear();
+    for (auto& p : ps) if (!p.name.empty()) varNames_.insert(p.name);
+}
+
 bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVariadic) {
     hasThis = false;
     if (isVariadic) *isVariadic = false;
@@ -586,7 +591,7 @@ DeclPtr Parser::parseFunctionOrDecl() {
                                                                       : ("p" + std::to_string(i));
                 fn2->params.push_back(p);
             }
-            if (at(Tok::LBrace)) { fn2->body = parseBlock(); return fn2; }
+            if (at(Tok::LBrace)) { beginFnScope(fn2->params); fn2->body = parseBlock(); return fn2; }
             if (accept(Tok::Semicolon)) return fn2;     // 原型
             Diag::error(peek().loc, "expected '{' or ';' after function declarator");
             ok_ = false;
@@ -618,6 +623,7 @@ DeclPtr Parser::parseFunctionOrDecl() {
     if (!at(Tok::LParen) && !at(Tok::Lt)) {
         auto gv = std::make_unique<Decl>(DeclKind::Var, fn->loc);
         gv->name = fn->name;
+        globalVarNames_.insert(gv->name);
         gv->retTypeName = retTn;
         if (accept(Tok::LBracket)) {
             if (at(Tok::Int)) gv->arraySize = static_cast<int>(next().intVal);
@@ -654,6 +660,7 @@ DeclPtr Parser::parseFunctionOrDecl() {
             extra->retTypeName = gv->retTypeName;
             if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; break; }
             extra->name = next().text;
+            globalVarNames_.insert(extra->name);
             if (accept(Tok::LBracket)) {
                 if (at(Tok::Int)) extra->arraySize = static_cast<int>(next().intVal);
                 expect(Tok::RBracket, "']'");
@@ -698,6 +705,7 @@ DeclPtr Parser::parseFunctionOrDecl() {
         ok_ = false;
         return nullptr;
     }
+    beginFnScope(fn->params);
     fn->body = parseBlock();
     return fn;
 }
@@ -745,6 +753,7 @@ DeclPtr Parser::parseProtocol() {
         if (accept(Tok::Semicolon)) {
             // 无默认实现
         } else if (at(Tok::LBrace)) {
+            beginFnScope(m.params);
             m.body = parseBlock();
         } else {
             Diag::error(peek().loc, "expected ';' or '{' after protocol method");
@@ -789,6 +798,7 @@ DeclPtr Parser::parseImpl() {
             Diag::error(peek().loc, "expected '{' in impl method body");
             ok_ = false; return nullptr;
         }
+        beginFnScope(params);
         StmtPtr body = parseBlock();
         d->implMethods.emplace_back(mname, std::move(body));
     }
@@ -835,6 +845,7 @@ DeclPtr Parser::parseSystem() {
                 ok_ = false; return nullptr;
             }
             if (!at(Tok::LBrace)) { Diag::error(peek().loc, "expected '{'"); ok_ = false; return nullptr; }
+            beginFnScope(params);
             auto body = parseBlock();
             d->implMethods.emplace_back(mname, std::move(body));
             // 记录 update 的参数（应为一个 ent）
@@ -942,8 +953,12 @@ StmtPtr Parser::parseStmt() {
         if (at(Tok::Ident, 3) || at(Tok::LParen, 3) || at(Tok::Star, 3)) return parseVarDecl(false);
     }
     if (t.kind == Tok::Ident && peek(1).kind == Tok::Ident) return parseVarDecl(false);
-    if (t.kind == Tok::Ident && peek(1).kind == Tok::Star && peek(2).kind == Tok::Ident)
-        return parseVarDecl(false);
+    if (t.kind == Tok::Ident && peek(1).kind == Tok::Star && peek(2).kind == Tok::Ident) {
+        // 已知变量名（且不是类型名）开头的 `x * y;` 是乘法表达式，不是指针声明
+        const bool knownVar = varNames_.count(t.text) || globalVarNames_.count(t.text);
+        const bool knownType = typeNames_.count(t.text) || fnPtrTypedefs_.count(t.text) || typedefs_.count(t.text);
+        if (!(knownVar && !knownType)) return parseVarDecl(false);
+    }
     return parseExprStmt();
 }
 
@@ -1090,6 +1105,7 @@ StmtPtr Parser::parseFor() {
         if (!parseTypeName(s->forVar->typeName, s->forVar->type)) return nullptr;
         if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; return nullptr; }
         s->forVar->name = next().text;
+        varNames_.insert(s->forVar->name);
         if (accept(Tok::Assign)) s->forVar->init = parseExpr();
         // C 声明式多变量：for (u32 i = 0, j = 0; ...) —— 额外声明符提升到外层块
         std::vector<StmtPtr> forExtras;
@@ -1099,6 +1115,7 @@ StmtPtr Parser::parseFor() {
             extra->varDecl->typeName = s->forVar->typeName;
             if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; return nullptr; }
             extra->varDecl->name = next().text;
+            varNames_.insert(extra->varDecl->name);
             if (accept(Tok::Assign)) extra->varDecl->init = parseExpr();
             forExtras.push_back(std::move(extra));
         }
@@ -1145,6 +1162,7 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
         auto fpt = fnPtrTypedefs_.find(s->varDecl->typeName);
         if (fpt != fnPtrTypedefs_.end() && at(Tok::Ident)) {
             s->varDecl->name = next().text;
+            varNames_.insert(s->varDecl->name);
             s->varDecl->isFnPtr = true;
             s->varDecl->fnRetTypeName = fpt->second.first;
             s->varDecl->fnParamTypeNames = fpt->second.second;
@@ -1163,6 +1181,7 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
         std::vector<int> dims2;
         if (!parseDeclarator(s->varDecl->typeName, nm2, ty2, dims2)) { ok_ = false; return nullptr; }
         s->varDecl->name = nm2;
+        varNames_.insert(s->varDecl->name);
         s->varDecl->typeName = ty2;
         if (dims2.size() == 1) s->varDecl->arraySize = dims2[0];
         else if (dims2.size() >= 2) { s->varDecl->arraySize = dims2[0] * dims2[1]; s->varDecl->arrayDim2 = dims2[1]; }
@@ -1175,6 +1194,7 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
     }
     if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; return nullptr; }
     s->varDecl->name = next().text;
+    varNames_.insert(s->varDecl->name);
 
     // 数组声明: T name[N] 或 T name[N][M]
     if (accept(Tok::LBracket)) {
@@ -1234,6 +1254,7 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
         extra->varDecl->typeName = s->varDecl->typeName;
         if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected variable name"); ok_ = false; break; }
         extra->varDecl->name = next().text;
+        varNames_.insert(extra->varDecl->name);
         if (accept(Tok::LBracket)) {
             if (at(Tok::Int)) extra->varDecl->arraySize = static_cast<int>(next().intVal);
             expect(Tok::RBracket, "']'");
@@ -1735,10 +1756,15 @@ ExprPtr Parser::parsePrimary() {
             if (!accept(Tok::Comma)) break;
         }
         if (!expect(Tok::Pipe, "'|'")) { ok_ = false; return e; }
-        if (at(Tok::LBrace)) {
-            e->lambdaBody = parseBlock();
-        } else {
-            e->lambdaExpr = parseExpr();
+        {
+            const std::set<std::string> savedLocals = varNames_;
+            for (auto& lp : e->lambdaParams) if (!lp.name.empty()) varNames_.insert(lp.name);
+            if (at(Tok::LBrace)) {
+                e->lambdaBody = parseBlock();
+            } else {
+                e->lambdaExpr = parseExpr();
+            }
+            varNames_ = savedLocals;
         }
         return e;
     }

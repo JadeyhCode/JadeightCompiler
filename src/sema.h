@@ -31,6 +31,13 @@ struct VarSlot {
     std::string name;
 };
 
+// 聚合类型初始化映射：扁平初始化列表的第 i 个元素落到叶子槽（结构体字段 / 数组元素）
+struct StructInitSlot {
+    int offset = 0;   // 相对聚合起点
+    int width = 0;
+    Type* type = nullptr;
+};
+
 // 函数实例（含泛型实例化）：一个可编译/调用的具体函数
 struct FuncInstance {
     Decl* fn = nullptr;                          // 源声明
@@ -144,6 +151,8 @@ public:
     Decl* findImpl(const std::string& proto, const std::string& type);
     int sizeOf(Type* t);
     int structSize(Decl* d);
+    // 花括号初始化展平后的 C 花括号省略规则：按字段声明顺序（数组字段占 arraySize 个）消耗 nInit 个初始化
+    std::vector<StructInitSlot> structInitPlan(Decl* sd, size_t nInit, bool& tooMany);
 
 private:
     Program* prog_;

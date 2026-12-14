@@ -111,6 +111,10 @@ private:
     // 已声明的类型名（struct/protocol/component）——用于 (T)expr 转型前瞻消歧，
     // 避免把 (var) 误判为转型
     std::set<std::string> typeNames_;
+    // 已声明的变量名（函数内 + 文件级全局）：用于语句开头 `x * y;` 的乘法/指针声明消歧
+    std::set<std::string> varNames_;
+    std::set<std::string> globalVarNames_;
+    void beginFnScope(const std::vector<Param>& ps);   // 进入函数体：清空局部名集合并登记形参
 
     ExprPtr binary(ExprPtr lhs, Tok op, ExprPtr rhs, const SourceLoc& loc);
 };

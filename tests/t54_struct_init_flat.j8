@@ -1,0 +1,20 @@
+// t54: 结构体花括号初始化——嵌套数组/结构体字段按 C 花括号省略（展平流）消耗
+struct P { u32 x; u32 y; };
+struct S { u32 a[2]; u32 b; };
+struct T { P p; u32 v[2]; u32 z; };
+static S gs = {{1, 2}, 3};
+static T gt = {{4, 5}, {6, 7}, 8};
+void main() {
+    S s = {{10, 20}, 30};
+    print(s.a[0]); print(s.a[1]); print(s.b);
+    S s2 = {40, 50, 60};
+    print(s2.a[0]); print(s2.a[1]); print(s2.b);
+    S s3 = {70};
+    print(s3.a[0]);
+    T t = {{4, 5}, {6, 7}, 8};
+    print(t.p.x); print(t.p.y); print(t.v[0]); print(t.v[1]); print(t.z);
+    T t2 = {9, 10, 11, 12, 13};
+    print(t2.p.x); print(t2.p.y); print(t2.v[0]); print(t2.v[1]); print(t2.z);
+    print(gs.a[0]); print(gs.a[1]); print(gs.b);
+    print(gt.p.x); print(gt.p.y); print(gt.v[0]); print(gt.v[1]); print(gt.z);
+}
