@@ -1232,8 +1232,7 @@ void Sema::layoutLocals(FuncInstance* inst) {
 }
 
 VarSlot* Sema::findVar(FuncInstance* inst, const std::string& name) {
-    auto git = globals.find(name);
-    if (git != globals.end()) return &git->second;
+    // C 语义：局部/参数遮蔽全局（此前先查 globals，全局变量会遮住辅助函数里的同名局部）
     auto it = inst->paramVarIds.find(name);
     if (it != inst->paramVarIds.end()) {
         auto it2 = inst->slots.find(it->second);
@@ -1265,6 +1264,8 @@ VarSlot* Sema::findVar(FuncInstance* inst, const std::string& name) {
         auto it4 = inst->slots.find(it3->second);
         if (it4 != inst->slots.end()) return &it4->second;
     }
+    auto git = globals.find(name);
+    if (git != globals.end()) return &git->second;
     return nullptr;
 }
 

@@ -21,4 +21,7 @@ void main() {
     local = pick(0, g);
     print(local(0));
     print(g(3) + on_a(3));
+    print(g(3) + g(4));
+    print(gtbl[1](3) + gtbl[0](4));
+    print(gtbl[0](1) + g(1));
 }

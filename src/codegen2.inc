@@ -991,7 +991,9 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     // 目标地址来自表达式时先求值并存进帧内临时槽：它的求值本身可能是一次调用，
     // 会把实参寄存器 R4+ 覆盖掉（如 pick(1)(10)），所以必须在参数之后再装 R3。
     int tgtSlot = -1;
-    if (rc->fnPtrSlot < 0) {
+    if (rc->fnPtrSlot < 0 && !rc->fnSlotGlobal()) {
+        // 仅当目标是表达式（非全局变量）时才需要先求值；全局目标的 fnPtrSlot 也是 -1，
+        // 二者必须区分，否则会从空表达式栈上 pop 一个值（g(3)+g(4) 那次回归）
         emitExpr(e->lhs.get(), inst);
         popReg(0, 8);
         tgtSlot = tempOffset(inst, 2);
