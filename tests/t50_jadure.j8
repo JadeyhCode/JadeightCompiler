@@ -1,0 +1,79 @@
+// t50_jadure.j8 — Jadeight 标准库 FFI 绑定：Jadure v2 图像编解码器
+// 校验 encodeRaster/decodeBitmap/isJadure 往返与命令图像句柄 API；
+// 数值与 ../Jadure/jadure.cpp 的 C++ 参考实现逐项一致。
+#include <jadure.h>
+
+void main() {
+    // 8x8 RGB888 渐变（自上而下，stride=24）
+    u32 n = 8 * 8 * 3;
+    ptr rgb = malloc(n);
+    u8* p = (u8*)rgb;
+    for (u32 i = 0; i < n; i = i + 1) {
+        p[i] = (u8)(i * 7 + 3);
+    }
+    u64 len = 0;
+    ptr bytes = jadure_encode_raster(rgb, 8, 8, 24, &len);
+    print(bytes != 0);
+    print(len);
+    print(jadure_is_jadure(bytes, len));
+
+    i32 w = 0;
+    i32 h = 0;
+    ptr px = jadure_decode_argb(bytes, len, &w, &h);
+    print(w);
+    print(h);
+    u32* pp = (u32*)px;
+    u32 sum = 0;
+    for (u32 i = 0; i < 64; i = i + 1) {
+        sum = sum + pp[i];
+    }
+    print(sum);
+    print(pp[0]);
+    print(pp[63]);
+
+    // 命令图像：新建 → 矩形/像素/折线 → 编码 → 栅格化
+    ptr img = jadure_image_new(16, 16, 4278190080);
+    jadure_image_fill_rect(img, 2, 3, 4, 5, 4294901760);
+    jadure_image_set_pixel(img, 0, 0, 4278255360);
+    jadure_image_draw_line(img, 10, 10, 13, 10, 4278255615);
+    u64 len2 = 0;
+    ptr b2 = jadure_image_encode(img, &len2);
+    print(b2 != 0);
+    print(len2);
+    i32 w2 = 0;
+    i32 h2 = 0;
+    ptr r2 = jadure_image_rasterize(img, &w2, &h2);
+    u32* rr = (u32*)r2;
+    print(w2);
+    print(h2);
+    print(rr[0]);
+    print(rr[3 * 16 + 2]);      // y=3, x=2：矩形红色
+    print(rr[10 * 16 + 13]);    // y=10, x=13：折线终点青色
+    ptr dec = jadure_decode_image(b2, len2);
+    print(dec != 0);
+    i32 w3 = 0;
+    i32 h3 = 0;
+    ptr r3 = jadure_image_rasterize(dec, &w3, &h3);
+    u32* rd = (u32*)r3;
+    print(rd[0]);
+    print(rd[3 * 16 + 2]);
+    print(rd[10 * 16 + 13]);
+    jadure_image_free(dec);
+
+    // 错误路径：非法输入返回 0，last_error 非空
+    u8 bad[4] = {1, 2, 3, 4};
+    print(jadure_is_jadure(&bad[0], 4));
+    i32 ew = 0;
+    i32 eh = 0;
+    print(jadure_decode_argb(&bad[0], 4, &ew, &eh) == 0);
+    u8* err = (u8*)jadure_last_error();
+    print(err[0] != 0);
+
+    jadure_free_buffer(bytes);
+    jadure_free_buffer(px);
+    jadure_free_buffer(b2);
+    jadure_free_buffer(r2);
+    jadure_free_buffer(r3);
+    jadure_image_free(img);
+    free(rgb);
+}

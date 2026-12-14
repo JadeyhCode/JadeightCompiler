@@ -128,6 +128,24 @@ extern f64 sin(f64);
 extern i32 puts(u8*);
 ```
 
+### 标准库（内置头 + FFI 绑定）
+
+`#include <jadure.h>` 与 `#include <tvg.h>` 由编译器内置注入，背后分别绑定
+`../Jadure`（Jadure v2 图像编解码）与 `../TinyVG/c`（TinyVG C 渲染器）——
+原生 C/C++ 实现编译进 `build/libj8std.so` / `build/libj8std.a`。
+`j8c` 生成的 `.bc` 旁会写 `.externs` 侧车清单，`j8run` 自动读取并加载标准库；
+`--aot` 在引用标准库符号时自动静态链接。详见 [stdlib/README.md](stdlib/README.md)。
+
+```c
+#include <tvg.h>
+void main() {
+    tvg_image img; img.pixels = 0; img.width = 0; img.height = 0;
+    i32 rc = tvg_render(data, len, 0, 0, 1, &img);
+    print(rc); print(img.width); print(img.height);
+    tvg_image_free(&img);
+}
+```
+
 ### 循环展开
 
 - `-O2` 对**常量迭代**循环（`for (u32 i = 0; i < N; i = i + 1)` 且 N ≤ 展开上限）自动全展开；
@@ -159,6 +177,7 @@ extern i32 puts(u8*);
 
 ```
 src/          编译器源码（词法 → 语法 → 语义 → 优化 → 代码生成）
+stdlib/       Jadeight 标准库 FFI 绑定实现（Jadure v2 / TinyVG C → libj8std）
 runtime/      j8run 宿主运行器（复用 Jadeight2ReWrite 的 ISA v3 VM 全量实现）
 tests/        回归测试（.j8 + .expected + run_tests.sh）
 tools/        辅助工具（汇编转储、追踪解释器等）

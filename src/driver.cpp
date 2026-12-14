@@ -136,6 +136,23 @@ static std::string manifestType(const std::string& t) {
     return t;
 }
 
+// 把外部函数清单写到 path（-emit-externs 与 .bc 旁的 .externs 侧车文件共用）
+static bool writeExternManifest(const std::string& path, const std::vector<Decl*>& externs, bool verbose) {
+    std::ofstream out(path);
+    if (!out) return false;
+    for (Decl* d : externs) {
+        out << d->name << ":" << manifestType(d->externRetType) << "(";
+        for (size_t i = 0; i < d->externTypes.size(); ++i) {
+            if (i) out << ",";
+            out << manifestType(d->externTypes[i]);
+        }
+        out << ")\n";
+    }
+    out.close();
+    if (verbose) std::cout << "外部函数清单: " << path << "\n";
+    return true;
+}
+
 // J8C_PROFILE=1：把各阶段耗时打到 stderr（性能分析用，不影响产物）
 namespace {
 struct PhaseTimer {
@@ -561,6 +578,30 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                              "extern int puts(ptr s);\n"
                              "extern int putchar(int c);\n"
                              "extern int fflush(ptr p);\n"},
+                            {"jadure.h",
+                             "// Jadeight 标准库：Jadure v2 图像编解码器（FFI 绑定，实现见 libj8std）\n"
+                             "extern ptr jadure_encode_raster(ptr rgb, i32 width, i32 height, u64 stride, ptr out_len);\n"
+                             "extern ptr jadure_decode_argb(ptr data, u64 size, ptr out_w, ptr out_h);\n"
+                             "extern i32 jadure_is_jadure(ptr data, u64 size);\n"
+                             "extern ptr jadure_image_new(i32 width, i32 height, u32 background_argb);\n"
+                             "extern void jadure_image_free(ptr image);\n"
+                             "extern void jadure_image_fill_rect(ptr image, i32 x0, i32 y0, i32 width, i32 height, u32 color_argb);\n"
+                             "extern void jadure_image_set_pixel(ptr image, i32 x, i32 y, u32 color_argb);\n"
+                             "extern void jadure_image_draw_line(ptr image, i32 x0, i32 y0, i32 x1, i32 y1, u32 color_argb);\n"
+                             "extern ptr jadure_image_encode(ptr image, ptr out_len);\n"
+                             "extern ptr jadure_image_rasterize(ptr image, ptr out_w, ptr out_h);\n"
+                             "extern ptr jadure_decode_image(ptr data, u64 size);\n"
+                             "extern ptr jadure_last_error();\n"
+                             "extern void jadure_free_buffer(ptr p);\n"},
+                            {"tvg.h",
+                             "// Jadeight 标准库：TinyVG（C 版）矢量渲染器（FFI 绑定，实现见 libj8std）\n"
+                             "typedef struct { u8* pixels; u32 width; u32 height; } tvg_image;\n"
+                             "#define TVG_OK 0\n#define TVG_ERR_INVALID_DATA 1\n"
+                             "#define TVG_ERR_UNSUPPORTED_VERSION 2\n"
+                             "#define TVG_ERR_UNSUPPORTED_COLOR_FORMAT 3\n"
+                             "#define TVG_ERR_OUT_OF_MEMORY 4\n"
+                             "extern i32 tvg_render(ptr data, u64 len, u32 width, u32 height, u32 super_scale, ptr out);\n"
+                             "extern void tvg_image_free(ptr image);\n"},
                             {"reflect.h",
                              "typedef unsigned long long (*j8_fn1)(unsigned long long);\n"
                              "typedef unsigned long long (*j8_fn2)(unsigned long long, unsigned long long);\n"
@@ -1021,7 +1062,11 @@ int main(int argc, char* argv[]) {
         if (!img.funcs.empty() && static_cast<int>(img.funcs.back().offset) == cg.dataStart())
             img.funcs.pop_back();
         std::vector<std::string> extNames;
-        for (auto* d : sema.externs) extNames.push_back(d->name);
+        bool usesStdlib = false;
+        for (auto* d : sema.externs) {
+            extNames.push_back(d->name);
+            if (d->name.rfind("jadure_", 0) == 0 || d->name.rfind("tvg_", 0) == 0) usesStdlib = true;
+        }
         auto run = [&](const std::string& cmd) {
             if (verbose) std::cerr << "j8c: " << cmd << "\n";
             return std::system(cmd.c_str());
@@ -1089,7 +1134,14 @@ int main(int argc, char* argv[]) {
             }
             const std::string rt = std::string(J8_RUNTIME_DIR) + "/j8rt.c";
             const char* strip = std::getenv("J8C_AOT_SYM") ? "" : "-s ";
-            if (run(std::string("gcc -O2 ") + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "' -lm -ldl -pthread") != 0) {
+            // 用到标准库 FFI（<jadure.h>/<tvg.h>）时链接 libj8std.a（Jadure 是 C++ + zlib）
+            std::string stdLink;
+            if (usesStdlib) {
+                std::ifstream chk(J8_STDLIB_A, std::ios::binary);
+                if (chk.good()) stdLink = std::string(" '") + J8_STDLIB_A + "' -lstdc++ -lz";
+                else std::cerr << "j8c: 警告：找不到标准库 " << J8_STDLIB_A << "（请先构建 j8std_static）\n";
+            }
+            if (run(std::string("gcc -O2 ") + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "'" + stdLink + " -lm -ldl -pthread") != 0) {
                 std::cerr << "j8c: 链接失败（运行时 " << rt << "）\n";
                 failed = true;
                 continue;
@@ -1141,6 +1193,9 @@ int main(int argc, char* argv[]) {
         if (!out) { std::cerr << "j8c: 无法写入 " << output << "\n"; return 1; }
         out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         out.close();
+        // 侧车外部函数清单：j8run/jadeightc 在未显式给 --externs 时自动读取，
+        // 让 FFI 库（含标准库 <jadure.h>/<tvg.h>）开箱可用；-emit-externs 仍可另存一份。
+        writeExternManifest(output + ".externs", sema.externs, false);
         if (verbose)
             std::cerr << "j8c: v3 模块 " << img.funcs.size() << " 个函数，入口 #" << img.entryFunc
                       << "，码流 " << bc.size() << " 字节\n";
@@ -1160,18 +1215,10 @@ int main(int argc, char* argv[]) {
 
     // extern manifest
     if (!externsPath.empty()) {
-        std::ofstream out(externsPath);
-        if (!out) { std::cerr << "j8c: 无法写入 " << externsPath << "\n"; return 1; }
-        for (Decl* d : sema.externs) {
-            out << d->name << ":" << manifestType(d->externRetType) << "(";
-            for (size_t i = 0; i < d->externTypes.size(); ++i) {
-                if (i) out << ",";
-                out << manifestType(d->externTypes[i]);
-            }
-            out << ")\n";
+        if (!writeExternManifest(externsPath, sema.externs, verbose)) {
+            std::cerr << "j8c: 无法写入 " << externsPath << "\n";
+            return 1;
         }
-        out.close();
-        if (verbose) std::cout << "外部函数清单: " << externsPath << "\n";
     }
 
     if (verbose) {

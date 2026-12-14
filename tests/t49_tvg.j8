@@ -1,0 +1,37 @@
+// t49_tvg.j8 — Jadeight 标准库 FFI 绑定：TinyVG（C 版）渲染器
+// 内嵌 TinyVG/examples/files/shield-8.tvg（119 字节）作为输入，校验 5 组几何/超采样参数
+// 与错误路径；像素校验和与 C 参考实现（USE_LUT=0/THREADS=0/ZIG_POW=0）逐项一致。
+#include <tvg.h>
+
+u8 tvg_data[119] = { 114, 86, 1, 66, 24, 24, 2, 41, 173, 255, 255, 255, 241, 232, 255, 3, 2, 0, 4, 5, 3, 48, 4, 0, 12, 20, 2, 44, 3, 12, 66, 27, 87, 48, 92, 3, 69, 87, 84, 66, 84, 44, 2, 20, 69, 68, 3, 64, 75, 56, 81, 48, 84, 3, 40, 81, 32, 75, 27, 68, 3, 26, 66, 25, 64, 24, 62, 3, 24, 55, 35, 50, 48, 50, 3, 61, 50, 72, 55, 72, 62, 3, 71, 64, 70, 66, 69, 68, 48, 20, 3, 54, 20, 60, 25, 60, 32, 3, 60, 38, 55, 44, 48, 44, 3, 42, 44, 36, 39, 36, 32, 3, 36, 26, 41, 20, 48, 20, 0 };
+
+i32 tvg_case(ptr data, u64 len, u32 width, u32 height, u32 ss) {
+    tvg_image img;
+    img.pixels = 0;
+    img.width = 0;
+    img.height = 0;
+    i32 rc = tvg_render(data, len, width, height, ss, &img);
+    u32 sum = 0;
+    if (rc == 0) {
+        u64 total = (u64)img.width * (u64)img.height * 4;
+        for (u64 i = 0; i < total; i = i + 1) {
+            sum = sum * 31 + img.pixels[i];
+        }
+    }
+    print(rc);
+    print(img.width);
+    print(img.height);
+    print(sum);
+    tvg_image_free(&img);
+    return rc;
+}
+
+void main() {
+    ptr dp = &tvg_data[0];
+    tvg_case(dp, 119, 0, 0, 1);
+    tvg_case(dp, 119, 16, 16, 1);
+    tvg_case(dp, 119, 12, 12, 2);
+    tvg_case(dp, 119, 0, 16, 1);
+    tvg_case(dp, 119, 16, 0, 2);
+    tvg_case(dp, 3, 0, 0, 1);
+}

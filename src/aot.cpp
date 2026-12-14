@@ -1578,23 +1578,33 @@ private:
                         ir_ << "declare " << decl << "\n";
                     }
                     std::string callArgs;
+                    long aoff = 0;   // 实参在调用帧里按各自宽度紧凑排布（与 codegen argBytes 一致）
                     for (size_t i = 0; i < sig->second.size(); ++i) {
                         const std::string at = irTyOf(sig->second[i]);
-                        const std::string raw = ld(TD_U64, ab + static_cast<long>(i) * 8);
-                        std::string av = raw;
-                        if (at == "i32") { av = tmp(); fn_ << "  " << av << " = trunc i64 " << raw << " to i32\n"; }
-                        else if (at == "i16") { av = tmp(); fn_ << "  " << av << " = trunc i64 " << raw << " to i16\n"; }
-                        else if (at == "i8") { av = tmp(); fn_ << "  " << av << " = trunc i64 " << raw << " to i8\n"; }
-                        else if (at == "ptr") { av = tmp(); fn_ << "  " << av << " = inttoptr i64 " << raw << " to ptr\n"; }
-                        else if (at == "double" || at == "float") {
+                        std::string av;
+                        if (at == "ptr") {
+                            const std::string raw = ld(TD_U64, ab + aoff);
                             av = tmp();
-                            if (at == "double") {
-                                fn_ << "  " << av << " = bitcast i64 " << raw << " to double\n";
-                            } else {
-                                const std::string t32 = tmp();
-                                fn_ << "  " << t32 << " = trunc i64 " << raw << " to i32\n";
-                                fn_ << "  " << av << " = bitcast i32 " << t32 << " to float\n";
-                            }
+                            fn_ << "  " << av << " = inttoptr i64 " << raw << " to ptr\n";
+                            aoff += 8;
+                        } else if (at == "i32") {
+                            av = ld(TD_U32, ab + aoff);
+                            aoff += 4;
+                        } else if (at == "i16") {
+                            av = ld(TD_U16, ab + aoff);
+                            aoff += 2;
+                        } else if (at == "i8") {
+                            av = ld(TD_U8, ab + aoff);
+                            aoff += 1;
+                        } else if (at == "double") {
+                            av = ld(TD_F64, ab + aoff);
+                            aoff += 8;
+                        } else if (at == "float") {
+                            av = ld(TD_F32, ab + aoff);
+                            aoff += 4;
+                        } else {   // i64
+                            av = ld(TD_U64, ab + aoff);
+                            aoff += 8;
                         }
                         if (i) callArgs += ", ";
                         callArgs += at + " " + av;

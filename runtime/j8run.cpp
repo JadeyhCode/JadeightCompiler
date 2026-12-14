@@ -324,6 +324,23 @@ int main(int argc, char* argv[]) {
         cerr << "Usage: j8run <main.bc> [--externs manifest] [--lib lib.so] [--threads N] [--jit]\n";
         return 2;
     }
+    // 未显式给 --externs 时，自动读取编译器写在 .bc/.j8x 旁的侧车清单
+    if (manifestPath.empty()) {
+        const string sidecar = bcPath + ".externs";
+        struct stat st{};
+        if (stat(sidecar.c_str(), &st) == 0 && S_ISREG(st.st_mode)) manifestPath = sidecar;
+    }
+    // 标准库原生库（Jadure/TinyVG）：构建目录或环境变量指定，自动加入 dlopen 列表
+    if (const char* env = std::getenv("J8_STDLIB_LIB")) {
+        if (*env) libs.push_back(env);
+    }
+#ifdef J8_STDLIB_DIR
+    {
+        const string stdlib = string(J8_STDLIB_DIR) + "/libj8std.so";
+        struct stat st{};
+        if (stat(stdlib.c_str(), &st) == 0 && S_ISREG(st.st_mode)) libs.push_back(stdlib);
+    }
+#endif
 
     // 输入可以是 v3 模块，也可以是可移植产物 .j8x（模块 + 多平台库 + 下载地址）
     vector<uint8_t> inBytes;
