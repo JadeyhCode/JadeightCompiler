@@ -28,6 +28,7 @@ Expr* cloneExpr(const Expr* e) {
     for (auto& a : e->args) n->args.push_back(ExprPtr(cloneExpr(a.get())));
     n->callee = e->callee;
     n->tmplName = e->tmplName;
+    n->typeArgs = e->typeArgs;
     n->postfix = e->postfix;
     n->compIdx = e->compIdx;
     n->constVal = e->constVal;

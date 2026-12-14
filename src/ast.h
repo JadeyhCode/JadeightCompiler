@@ -95,6 +95,8 @@ struct Expr {
     std::string callee;
     // GenericCall / EcsCall：模板/组件/系统名
     std::string tmplName;
+    // GenericCall：显式类型实参列表（支持多个；name 保留第一个以兼容旧路径）
+    std::vector<std::string> typeArgs;
     // Index：lhs = 数组，rhs = 下标
     // Cast：lhs = 表达式，name = 目标类型名
     // Member：lhs = 对象，name = 字段

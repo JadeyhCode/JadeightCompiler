@@ -2142,23 +2142,35 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                 e->type = Type::err();
                 break;
             }
-            if (sym->genericParams.size() != 1) {
-                Diag::error(e->loc, "this version supports single generic parameter");
+            std::vector<std::string> argNames = e->typeArgs;
+            if (argNames.empty() && !e->name.empty()) argNames.push_back(e->name);
+            if (argNames.size() != sym->genericParams.size()) {
+                Diag::error(e->loc, "generic function '" + name + "' expects " +
+                                    std::to_string(sym->genericParams.size()) + " type argument(s), got " +
+                                    std::to_string(argNames.size()));
                 e->type = Type::err();
                 break;
             }
-            Type* targ = resolveType(e->name, &inst->typeEnv);
-            if (targ->kind == TypeKind::Err) { e->type = Type::err(); break; }
+            std::vector<Type*> targs;
+            bool targOk = true;
+            for (auto& tn : argNames) {
+                Type* tt = resolveType(tn, &inst->typeEnv);
+                if (tt->kind == TypeKind::Err) { targOk = false; break; }
+                targs.push_back(tt);
+            }
+            if (!targOk) { e->type = Type::err(); break; }
             for (auto& [p, proto] : sym->constraints) {
-                if (p == sym->genericParams[0]) {
-                    if (targ->kind != TypeKind::Struct || !isConforming(targ->name, proto)) {
-                        Diag::error(e->loc, "type '" + targ->str() + "' does not conform to protocol '" +
-                                            proto + "'");
-                    }
+                size_t gi = 0;
+                while (gi < sym->genericParams.size() && sym->genericParams[gi] != p) ++gi;
+                if (gi >= sym->genericParams.size() || gi >= targs.size()) continue;
+                Type* targ = targs[gi];
+                if (targ->kind != TypeKind::Struct || !isConforming(targ->name, proto)) {
+                    Diag::error(e->loc, "type '" + targ->str() + "' does not conform to protocol '" +
+                                        proto + "'");
                 }
             }
             std::map<std::string, Type*> env;
-            env[sym->genericParams[0]] = targ;
+            for (size_t gi = 0; gi < sym->genericParams.size(); ++gi) env[sym->genericParams[gi]] = targs[gi];
             FuncInstance* callee = getInstance(name, env);
             if (!callee) { e->type = Type::err(); break; }
             if (e->args.size() != callee->paramTypes.size()) {
@@ -2649,6 +2661,9 @@ Type* Sema::checkBuiltin(Expr* e, FuncInstance* inst, const std::string& name) {
         // dl_reg(fnPtr, sigStr) → u32：运行时注册 C 函数（签名串 "rettype(argtypes)"）
         if (e->args.size() != 2) Diag::error(e->loc, "dl_reg expects (fnPtr, signature)");
         arg(0); arg(1); // 给参数定型（字符串字面量参数也需要）
+        if (e->args.size() >= 2 && e->args[1]->kind != ExprKind::StrLit) {
+            Diag::error(e->loc, "dl_reg signature must be a string literal");
+        }
         e->type = Type::make(TypeKind::U32);
         return e->type;
     }

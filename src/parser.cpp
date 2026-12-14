@@ -1594,22 +1594,37 @@ ExprPtr Parser::parsePostfix() {
 // 对已有表达式继续处理后缀（.x / ->x / [i] / (args) / ++ / -- / 泛型调用）
 ExprPtr Parser::applyPostfix(ExprPtr e) {
     for (;;) {
-        // 泛型调用消歧：ident < Ident > ( args )（当前 token 就是 <，偏移从 0 起）
-        if (e && e->kind == ExprKind::VarRef && at(Tok::Lt, 0) &&
-            peek(1).kind == Tok::Ident && at(Tok::Gt, 2) && at(Tok::LParen, 3)) {
-            auto gc = std::make_unique<Expr>(ExprKind::GenericCall, e->loc);
-            gc->tmplName = e->name;
+        // 泛型调用消歧：ident < T1, T2, ... > ( args )；< 也可能是不等号，试探后回退
+        if (e && e->kind == ExprKind::VarRef && at(Tok::Lt)) {
+            const size_t save = pos_;
             next(); // <
-            gc->name = next().text;   // 泛型参数类型名
-            next(); // >
-            next(); // (
-            while (!at(Tok::RParen) && !at(Tok::End)) {
-                gc->args.push_back(parseExpr());
-                if (!accept(Tok::Comma)) break;
+            std::vector<std::string> targs;
+            bool okTy = true;
+            for (;;) {
+                std::string tn;
+                Type* dummy = nullptr;
+                if (!parseTypeName(tn, dummy)) { okTy = false; break; }
+                targs.push_back(tn);
+                if (accept(Tok::Comma)) continue;
+                if (accept(Tok::Gt)) break;
+                okTy = false;
+                break;
             }
-            expect(Tok::RParen, "')'");
-            e = std::move(gc);
-            continue;
+            if (okTy && at(Tok::LParen)) {
+                auto gc = std::make_unique<Expr>(ExprKind::GenericCall, e->loc);
+                gc->tmplName = e->name;
+                gc->typeArgs = targs;
+                if (!targs.empty()) gc->name = targs[0];
+                next(); // (
+                while (!at(Tok::RParen) && !at(Tok::End)) {
+                    gc->args.push_back(parseExpr());
+                    if (!accept(Tok::Comma)) break;
+                }
+                expect(Tok::RParen, "')'");
+                e = std::move(gc);
+                continue;
+            }
+            pos_ = save;
         }
         if (at(Tok::LParen)) {
             e = parseCallArgs(std::move(e));
@@ -1649,14 +1664,21 @@ ExprPtr Parser::applyPostfix(ExprPtr e) {
 }
 
 ExprPtr Parser::parseGenericCall(const Token& identTok) {
-    // ident < Type > ( args )
+    // ident < Type1, Type2, ... > ( args )
     next(); // <
-    std::string tn; Type* t = nullptr;
-    if (!parseTypeName(tn, t)) { ok_ = false; return nullptr; }
+    std::vector<std::string> targs;
+    for (;;) {
+        std::string tn; Type* t = nullptr;
+        if (!parseTypeName(tn, t)) { ok_ = false; return nullptr; }
+        targs.push_back(tn);
+        if (accept(Tok::Comma)) continue;
+        break;
+    }
     if (!expect(Tok::Gt, "'>'")) return nullptr;
     auto e = std::make_unique<Expr>(ExprKind::GenericCall, identTok.loc);
     e->tmplName = identTok.text;
-    e->name = tn; // 泛型参数类型名
+    e->typeArgs = targs;
+    if (!targs.empty()) e->name = targs[0]; // 泛型参数类型名（兼容）
     if (accept(Tok::LParen)) {
         while (!at(Tok::RParen) && !at(Tok::End)) {
             e->args.push_back(parseExpr());

@@ -931,8 +931,10 @@ private:
                     return false;
                 }
                 if (argOff != img_.funcs[idx].retSize)
-                    fail("CALL 的 argBase(" + std::to_string(argOff) + ") 与被调函数 retSize(" +
-                         std::to_string(img_.funcs[idx].retSize) + ") 不一致，AOT 帧拷贝无法对齐");
+                    fail("函数 " + std::to_string(curFn_) + " 偏移 " + std::to_string(at - img_.funcs[curFn_].offset) +
+                         "：CALL 目标#" + std::to_string(idx) + " 的 argBase(" + std::to_string(argOff) +
+                         ") 与被调函数 retSize(" + std::to_string(img_.funcs[idx].retSize) +
+                         ") 不一致，AOT 帧拷贝无法对齐");
                 // 窗口内的提升槽：调用前写回 %frame（被调函数要从 %in 连续拷贝帧头）
                 const long win = static_cast<long>(argOff) + (idx < img_.funcs.size()
                     ? static_cast<long>(img_.funcs[idx].argSize) : 0) +

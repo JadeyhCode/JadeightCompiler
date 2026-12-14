@@ -1,0 +1,24 @@
+// t57: 多泛型参数（T, U）与多约束
+protocol Size { u32 size(this); };
+struct BoxA { u32 a; };
+struct BoxB { u32 b; };
+impl Size for BoxA { u32 size(this) { return this.a * 2; } }
+impl Size for BoxB { u32 size(this) { return this.b * 3; } }
+static T first<T, U>(T a, U b) { return a; }
+static U second<T, U>(T a, U b) { return b; }
+static u32 sumsz<T: Size, U: Size>(T a, U b, u32 k) { return a.size() + b.size() + k; }
+void main() {
+    i32 a = first<i32, u32>(42, 7);
+    print(a);
+    u32 b = second<i32, u32>(42, 9);
+    print(b);
+    u64 c = first<u64, i64>(123456789, -5);
+    print(c);
+    u64 d = second<u32, u64>(1, 99);
+    print(d);
+    BoxA ba;
+    ba.a = 4;
+    BoxB bb;
+    bb.b = 5;
+    print(sumsz<BoxA, BoxB>(ba, bb, 5));
+}

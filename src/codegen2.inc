@@ -1555,7 +1555,29 @@ void CodeGen::emitExternCall(Expr* e, FuncInstance* inst) {
     if (retBytes > 8) retBytes = 8;
 
     if (e->args.size() > 8) {
-        Diag::error({0, 0}, "internal: too many extern arguments (>8)");
+        // >8 个实参放不进 R4..R11：不推调用作用域，直接在表达式栈顶构造 [ret][args] 连续窗口
+        int argBytesAll2 = 0;
+        for (size_t i = 0; i < e->args.size() && i < argTypes.size(); ++i) {
+            int w = typeWidth(argTypes[i]);
+            if (w <= 0) w = 8;
+            argBytesAll2 += w;
+        }
+        const int frameBytes = inst->retBytes + inst->paramBytes + inst->localBytes;
+        const int baseOff = frameBytes + em_.depth;
+        if (retBytes > 0) {
+            ins(OP_STACK_ALLOC, std::to_string(retBytes), "extern ret area");
+            em_.pushD(retBytes);
+        }
+        const int argsOff = baseOff + retBytes;
+        for (size_t i = 0; i < e->args.size() && i < argTypes.size(); ++i) {
+            emitExpr(e->args[i].get(), inst);
+            coerceOnStack(e->args[i]->type, argTypes[i], inst);
+        }
+        ins(OP_EXTERN_CALL, std::to_string(idx) + " " + std::to_string(argsOff) + " " + std::to_string(baseOff));
+        if (retBytes > 0) loadSlot(0, retBytes, baseOff);
+        ins(OP_STACK_MOVE, std::to_string(argBytesAll2 + retBytes), "pop extern frame");
+        em_.popD(argBytesAll2 + retBytes);
+        if (retBytes > 0) pushReg(0, retBytes);
         return;
     }
     // 调用者作用域内求值参数 → R4+i（SCOPE_PUSH 后基址已变）
@@ -1731,26 +1753,33 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
         return;
     }
     if (name == "dl_reg") {
-        // dl_reg(fnPtr, sigStr) → u32：参数先在调用者作用域求值到 R4/R5，
-        // 再 SCOPE_PUSH 压栈（fn→base+0, sig→base+8），DL_REG(0,8)
+        // ISA 约定（与手写 .jasm 夹具一致）：DL_REG 的 fnOff 槽存函数指针，
+        // sigOff 是签名串在帧内的首地址（字符串字节本身）。故把签名字面量逐字节
+        // 压进调用作用域，再把它在帧内的偏移传给 DL_REG。
         emitExpr(e->args[0].get(), inst);
         coerceOnStack(e->args[0]->type, Type::make(TypeKind::U64), inst);
         popReg(4, 8);
-        emitExpr(e->args[1].get(), inst);
-        coerceOnStack(e->args[1]->type, Type::make(TypeKind::U64), inst);
-        popReg(5, 8);
+        if (e->args.size() < 2 || e->args[1]->kind != ExprKind::StrLit) {
+            Diag::error(e->loc, "dl_reg signature must be a string literal");
+            pushConst(8, 0);
+            return;
+        }
+        const std::string& sig = e->args[1]->strVal;
+        const int sigOff = 8;
+        const int outOff = sigOff + static_cast<int>(sig.size()) + 1;
         ins(OP_SCOPE_PUSH, "", "dl_reg");
-        pushReg(4, 8);                    // base+0: fn
-        pushReg(5, 8);                    // base+8: 签名串指针
+        pushReg(4, 8);                          // base+0: fn
+        for (unsigned char c : sig) pushConst(1, c);   // base+8..: 签名字节
+        pushConst(1, 0);                        // NUL
         ins(OP_STACK_ALLOC, "8", "dl_reg out");
         em_.pushD(8);
-        // DL_REG 的三个偏移都相对当前作用域基址：out 槽在新作用域 base+16
-        ins(OP_DL_REG, "0 8 16", "dl_reg");
-        loadSlot(0, 4, 16);
-        ins(OP_STACK_MOVE, "24", "pop dl_reg frame");
-        em_.popD(24);
+        ins(OP_DL_REG, "0 " + std::to_string(sigOff) + " " + std::to_string(outOff), "dl_reg");
+        loadSlot(0, 4, outOff);
+        const int frameTotal = outOff + 8;
+        ins(OP_STACK_MOVE, std::to_string(frameTotal), "pop dl_reg frame");
+        em_.popD(frameTotal);
         ins(OP_SCOPE_POP);
-        pushReg(0, 4);                    // 结果 u32
+        pushReg(0, 4);                          // 结果 u32
         return;
     }
     if (name == "dl_call") {
