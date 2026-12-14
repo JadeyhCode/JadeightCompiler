@@ -87,8 +87,19 @@ private:
     int anonFieldN_ = 0;                   // 匿名 union/struct 字段的合成类型计数
     // 函数指针 typedef：别名 -> (返回类型名, 参数类型名列表)
     std::map<std::string, std::pair<std::string, std::vector<std::string>>> fnPtrTypedefs_;
+    // 函数指针类型表：类型名 "@fn<N>" → FnTypeP（semantic 层解析为 FnPtr 类型）
+    std::vector<FnTypeP> fnTypes_;
+    std::string internFnType(const std::string& ret, const std::vector<std::string>& params,
+                             const std::vector<std::string>& names = {});
+    // C 声明器：T (*name[N])(P) / T (*(*name)(P))(Q) / T name[N] ...
+    bool parseDeclarator(std::string base, std::string& outName, std::string& outType,
+                         std::vector<int>& dims, bool* outIsFunc = nullptr);
+    std::string parseDeclSuffixes(std::string t, std::vector<int>& dims, bool* sawFn = nullptr);
+    bool parseFnParamTypes(std::vector<std::string>& out, std::vector<std::string>* names = nullptr);
+    bool parseBraceInit(std::vector<ExprPtr>& out);   // { a, b, ... } 初始化列表（可嵌套，展平）
 public:
     // 函数指针 typedef 的名字集合（语义层的 resolveType 用它把别名解析成 8 字节函数地址）
+    std::vector<FnTypeP> fnTypesCopy() const { return fnTypes_; }
     std::set<std::string> fnPtrNames() const {
         std::set<std::string> r;
         for (auto& kv : fnPtrTypedefs_) r.insert(kv.first);

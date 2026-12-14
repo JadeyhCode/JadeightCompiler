@@ -210,6 +210,21 @@ int Sema::structSize(Decl* d) {
 }
 
 Type* Sema::resolveType(const std::string& typeName, const std::map<std::string, Type*>* env) {
+    // 函数指针类型 "@fnN"：指向函数指针的指针仍是同一个 8 字节代码地址类型
+    {
+        std::string nm = typeName;
+        while (!nm.empty() && nm.back() == '*') nm.pop_back();
+        if (nm.size() > 3 && nm.compare(0, 3, "@fn") == 0) {
+            size_t idx = 0;
+            try { idx = static_cast<size_t>(std::stoul(nm.substr(3))); } catch (...) { idx = static_cast<size_t>(-1); }
+            if (idx < fnTypes.size()) {
+                Type* ret = resolveType(fnTypes[idx].ret, env);
+                std::vector<Type*> ps;
+                for (auto& pt : fnTypes[idx].params) ps.push_back(resolveType(pt, env));
+                return Type::makeFnPtr(ret, ps);
+            }
+        }
+    }
     // 指针
     if (!typeName.empty() && typeName.back() == '*') {
         return Type::makePtr(resolveType(typeName.substr(0, typeName.size() - 1), env));
@@ -990,7 +1005,7 @@ bool Sema::resolveLambda(Expr* e, FuncInstance* inst, const std::vector<Type*>& 
     auto it = std::find(instances.begin(), instances.end(), fi);
     e->kind = ExprKind::FuncAddr;
     e->fnIdx = static_cast<int>(it - instances.begin());
-    e->type = Type::makePtr(Type::make(TypeKind::Void));
+    e->type = Type::makeFnPtr(fi->retType, fi->paramTypes);
     e->synthFnName = dp->name;
     return true;
 }
@@ -1115,8 +1130,15 @@ bool Sema::buildInstance(FuncSym* sym, const std::map<std::string, Type*>& env, 
         vs.isParam = true;
         vs.type = inst->paramTypes[i];
         vs.name = inst->paramNames[i];
-        // 函数指针参数：带上签名，函数体内 f(a,b) 可解析
-        if (i < d->params.size() && d->params[i].isFnPtr) {
+        // 函数指针参数：签名从类型（@fnN）或参数描述取
+        if (vs.type && vs.type->isFnPtr() && !(i < d->params.size() && d->params[i].isFnPtr)) {
+            vs.isFnPtr = true;
+            vs.fnRetType = vs.type->fnRet;
+            vs.fnRetBytes = sizeOf(vs.fnRetType);
+            int ab3 = 0;
+            for (Type* pt3 : vs.type->fnParams) { vs.fnParamTypes.push_back(pt3); ab3 += sizeOf(pt3); }
+            vs.fnArgBytes = ab3;
+        } else if (i < d->params.size() && d->params[i].isFnPtr) {
             vs.isFnPtr = true;
             vs.fnRetType = resolveType(d->params[i].fnRetTypeName, &env);
             vs.fnRetBytes = sizeOf(vs.fnRetType);
@@ -1425,7 +1447,23 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             VarSlot vs;
             vs.type = t;
             vs.width = sizeOf(t);
-            if (vd->isFnPtr) {
+            if (!vd->isFnPtr && t && t->isFnPtr()) {
+                // 类型层的函数指针（@fnN 解析而来）：从类型取签名
+                vs.isFnPtr = true;
+                vs.fnRetType = t->fnRet;
+                vs.fnRetBytes = sizeOf(t->fnRet);
+                int ab0 = 0;
+                for (Type* pt : t->fnParams) { vs.fnParamTypes.push_back(pt); ab0 += sizeOf(pt); }
+                vs.fnArgBytes = ab0;
+                if (vd->arraySize > 0) {
+                    vs.isArray = true;
+                    vs.width = 8 * vd->arraySize;
+                    vs.type = Type::makePtr(t);
+                } else {
+                    vs.width = 8;
+                }
+                vd->type = vs.type;
+            } else if (vd->isFnPtr) {
                 // 函数指针：8 字节代码地址 + 签名（参数/返回字节数）；数组形式 N*8
                 vs.isFnPtr = true;
                 const int fnCount = vd->arraySize > 0 ? vd->arraySize : 1;
@@ -1497,11 +1535,18 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                     return false;
                 }
                 for (auto& fi : vd->fieldInits) checkExpr(fi.get(), inst);
-            } else if (vd->init && vd->isFnPtr && vd->init->kind == ExprKind::Lambda) {
+            } else if (vd->init && vd->init->kind == ExprKind::Lambda &&
+                       (vd->isFnPtr || (t && t->isFnPtr()))) {
                 // 闭包字面量：按声明的函数指针签名合成顶层函数
                 std::vector<Type*> pts;
-                for (auto& ptn : vd->fnParamTypeNames) pts.push_back(resolveType(ptn, &inst->typeEnv));
-                Type* rt = resolveType(vd->fnRetTypeName, &inst->typeEnv);
+                Type* rt = nullptr;
+                if (t && t->isFnPtr()) {
+                    pts = t->fnParams;
+                    rt = t->fnRet;
+                } else {
+                    for (auto& ptn : vd->fnParamTypeNames) pts.push_back(resolveType(ptn, &inst->typeEnv));
+                    rt = resolveType(vd->fnRetTypeName, &inst->typeEnv);
+                }
                 if (!resolveLambda(vd->init.get(), inst, pts, rt)) return false;
                 if (!vd->init->closureCaps.empty()) {
                     inst->slots[id].width = 16;
@@ -1720,7 +1765,7 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                     if (it != instances.end()) {
                         e->kind = ExprKind::FuncAddr;
                         e->fnIdx = static_cast<int>(it - instances.begin());
-                        e->type = Type::makePtr(Type::make(TypeKind::Void));
+                        e->type = Type::makeFnPtr(fi->retType, fi->paramTypes);
                         break;
                     }
                 }
@@ -1750,7 +1795,11 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                     } else e->type = t;
                     break;
                 case UnaryOp::Deref:
-                    if (t->kind == TypeKind::Ptr) {
+                    if (t && t->isFnPtr()) {
+                        // 函数指针解引用：仍是同一个函数（C 中函数指示符退化为指针）
+                        e->type = t;
+                        e->lvalue = false;
+                    } else if (t->kind == TypeKind::Ptr) {
                         e->type = t->pointee;
                         e->lvalue = true;
                     } else {
@@ -1759,6 +1808,11 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                     }
                     break;
                 case UnaryOp::AddrOf:
+                    if (e->lhs->kind == ExprKind::FuncAddr) {
+                        e->type = e->lhs->type ? e->lhs->type : Type::makePtr(Type::make(TypeKind::Void));
+                        e->lvalue = false;
+                        break;
+                    }
                     if (!e->lhs->lvalue) {
                         Diag::error(e->loc, "cannot take address of non-lvalue");
                         e->type = Type::err();
@@ -2149,9 +2203,31 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
             return checkCall(e, inst);
         }
     }
-    // 任意表达式作为被调对象（函数指针数组元素等）：签名取该数组变量的 fn-ptr 签名
+    // 任意表达式作为被调对象（函数指针数组元素 / 返回函数的调用等）：签名取表达式类型
     if (e->lhs) {
-        checkExpr(e->lhs.get(), inst);
+        Type* lt = checkExpr(e->lhs.get(), inst);
+        if (lt && lt->isFnPtr()) {
+            if (e->args.size() != lt->fnParams.size()) {
+                Diag::error(e->loc, "wrong number of arguments through function pointer expression");
+                return Type::err();
+            }
+            for (size_t i = 0; i < e->args.size(); ++i) {
+                Type* at = checkExpr(e->args[i].get(), inst);
+                if (i < lt->fnParams.size() && !checkAssignable(lt->fnParams[i], at, e->loc)) {
+                    Diag::error(e->loc, "argument " + std::to_string(i) + " type mismatch for function pointer expression");
+                }
+            }
+            int ab2 = 0;
+            for (Type* pt2 : lt->fnParams) ab2 += sizeOf(pt2);
+            e->resolved = new ResolvedCall;
+            e->resolved->isIndirect = true;
+            e->resolved->fnPtrSlot = -1;   // 目标由 lhs 表达式求值
+            e->resolved->indRetBytes = sizeOf(lt->fnRet);
+            e->resolved->indArgBytes = ab2;
+            e->resolved->indParamTypes = lt->fnParams;
+            e->resolved->indRetType = lt->fnRet;
+            return lt->fnRet ? lt->fnRet : Type::make(TypeKind::Void);
+        }
         VarSlot* fv = nullptr;
         Expr* base = e->lhs.get();
         while (base && base->kind == ExprKind::Index) base = base->lhs.get();
@@ -2278,6 +2354,32 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
 }
 
 Type* Sema::checkMethodCall(Expr* e, FuncInstance* inst) {
+    // 结构体字段是函数指针时：obj.field(args) 走函数指针调用（不是协议方法）
+    {
+        Type* ot0 = checkExpr(e->lhs.get(), inst);
+        Type* b0 = ot0;
+        if (b0 && b0->kind == TypeKind::Ptr && b0->pointee && b0->pointee->kind == TypeKind::Struct) b0 = b0->pointee;
+        if (b0 && b0->kind == TypeKind::Struct) {
+            auto si0 = structs.find(b0->name);
+            if (si0 != structs.end() && si0->second) {
+                for (auto& f : si0->second->fields) {
+                    if (f.name != e->name) continue;
+                    Type* ft = resolveType(f.typeName, &inst->typeEnv);
+                    if (ft && ft->isFnPtr()) {
+                        auto mem = std::make_unique<Expr>(ExprKind::Member, e->loc);
+                        mem->lhs = std::move(e->lhs);
+                        mem->name = e->name;
+                        mem->intVal = 0;
+                        e->kind = ExprKind::Call;
+                        e->lhs = std::move(mem);
+                        e->callee.clear();
+                        return checkCall(e, inst);
+                    }
+                    break;
+                }
+            }
+        }
+    }
     Type* ot = checkExpr(e->lhs.get(), inst);
     for (auto& a : e->args) checkExpr(a.get(), inst);
     Type* base = ot;

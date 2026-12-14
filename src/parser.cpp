@@ -38,6 +38,165 @@ bool Parser::isTypeToken(const Token& t) const {
     }
 }
 
+// ---------------- C 函数指针声明器解析 ----------------
+// 类型名 "@fn<N>" 表示一个带签名的函数指针类型（见 Parser::fnTypes_）。
+std::string Parser::internFnType(const std::string& ret, const std::vector<std::string>& params,
+                                const std::vector<std::string>& names) {
+    for (size_t i = 0; i < fnTypes_.size(); ++i) {
+        if (fnTypes_[i].ret == ret && fnTypes_[i].params == params) {
+            // 已有同签名条目：若原本没有形参名而现在有，补上（声明为函数定义时有用）
+            if (fnTypes_[i].names.size() < names.size() && !names.empty()) {
+                bool anyName = false;
+                for (auto& n2 : names) if (!n2.empty()) anyName = true;
+                if (anyName) fnTypes_[i].names = names;
+            }
+            return "@fn" + std::to_string(i);
+        }
+    }
+    FnTypeP p;
+    p.ret = ret;
+    p.params = params;
+    p.names = names;
+    fnTypes_.push_back(std::move(p));
+    return "@fn" + std::to_string(fnTypes_.size() - 1);
+}
+
+// 参数类型表（用于函数指针类型的参数列表；(void) 表示无参）
+bool Parser::parseFnParamTypes(std::vector<std::string>& out, std::vector<std::string>* names) {
+    if (!expect(Tok::LParen, "'('")) return false;
+    if (at(Tok::RParen)) { next(); return true; }
+    if (at(Tok::KwVoid) && at(Tok::RParen, 1)) { next(); next(); return true; }
+    (void)names;
+    for (;;) {
+        if (at(Tok::RParen)) break;
+        if (at(Tok::Ellipsis)) { next(); out.push_back("..."); if (names) names->push_back(""); if (!accept(Tok::Comma)) break; continue; }
+        // 参数可能是函数指针声明器：T (*name)(P) —— 复用声明器解析
+        std::string base; Type* dummy = nullptr;
+        if (!parseTypeName(base, dummy)) {
+            Diag::error(peek().loc, "expected parameter type");
+            ok_ = false;
+            return false;
+        }
+        std::string ty = base;
+        if (at(Tok::LParen) && (at(Tok::Star, 1) || at(Tok::LParen, 1))) {
+            std::string nm2;
+            std::vector<int> dims2;
+            if (parseDeclarator(base, nm2, ty, dims2)) {
+                // 归一：指针到函数指针（@fn*）视作 @fn
+            }
+        }
+        out.push_back(ty);
+        std::string pname;
+        if (at(Tok::Ident)) pname = next().text;   // 可选参数名
+        if (names) names->push_back(pname);
+        if (accept(Tok::LBracket)) {           // 数组参数退化为指针
+            if (at(Tok::Int)) next();
+            expect(Tok::RBracket, "']'");
+        }
+        if (!accept(Tok::Comma)) break;
+    }
+    return expect(Tok::RParen, "')'");
+}
+
+// 花括号初始化列表 { a, b, ... }（嵌套时展平）
+bool Parser::parseBraceInit(std::vector<ExprPtr>& out) {
+    if (!expect(Tok::LBrace, "'{'")) return false;
+    while (!at(Tok::RBrace) && !at(Tok::End)) {
+        if (at(Tok::LBrace)) {
+            if (!parseBraceInit(out)) return false;
+        } else {
+            out.push_back(parseExpr());
+        }
+        if (!accept(Tok::Comma)) break;
+    }
+    return expect(Tok::RBrace, "'}'");
+}
+
+// 声明器后缀：数组 [N] 与参数表 (T...)（从右向左套在 t 上）
+std::string Parser::parseDeclSuffixes(std::string t, std::vector<int>& dims, bool* sawFn) {
+    std::vector<std::string> suffixTypes;   // 先收集，按 C 的顺序：最内层后缀先作用
+    struct Suf { int kind; int n; std::vector<std::string> params; std::vector<std::string> names; };
+    std::vector<Suf> sufs;
+    for (;;) {
+        if (at(Tok::LBracket)) {
+            next();
+            int n = 0;
+            if (at(Tok::Int)) n = static_cast<int>(next().intVal);
+            else { Diag::error(peek().loc, "array size must be a constant integer"); ok_ = false; }
+            expect(Tok::RBracket, "']'");
+            Suf sf; sf.kind = 0; sf.n = n;
+            sufs.push_back(std::move(sf));
+        } else if (at(Tok::LParen)) {
+            Suf sf; sf.kind = 1;
+            if (!parseFnParamTypes(sf.params, &sf.names)) { ok_ = false; return t; }
+            sufs.push_back(std::move(sf));
+        } else break;
+    }
+    // 从右往左：紧贴名字的后缀先作用（C 声明符读取规则）
+    for (size_t i = sufs.size(); i-- > 0;) {
+        if (sufs[i].kind == 1) {
+            if (sawFn) *sawFn = true;
+            t = internFnType(t, sufs[i].params, sufs[i].names);
+        } else {
+            dims.push_back(sufs[i].n);
+        }
+    }
+    return t;
+}
+
+// 完整 C 声明器：指针前缀 + 直接声明器（标识符或括号分组）+ 后缀
+bool Parser::parseDeclarator(std::string base, std::string& outName, std::string& outType,
+                             std::vector<int>& dims, bool* outIsFunc) {
+    if (outIsFunc) *outIsFunc = false;
+    int stars = 0;
+    while (accept(Tok::Star)) ++stars;
+    // 指向函数指针类型的指针仍是同一个 8 字节代码地址类型
+    const bool baseIsFn = base.size() > 3 && base.compare(0, 3, "@fn") == 0;
+    std::string t = base;
+    if (!baseIsFn) for (int i = 0; i < stars; ++i) t += "*";
+
+    if (at(Tok::LParen) && (at(Tok::Star, 1) || at(Tok::LParen, 1))) {
+        // 分组：先看括号后的后缀（作用于 base），再解析括号内的声明器
+        next();   // (
+        const size_t innerStart = pos_;
+        int depth = 1;
+        size_t q = pos_;
+        while (q < toks_.size() && depth > 0) {
+            if (toks_[q].kind == Tok::LParen) ++depth;
+            else if (toks_[q].kind == Tok::RParen) --depth;
+            if (depth > 0) ++q;
+        }
+        if (depth != 0) { Diag::error(peek().loc, "unbalanced parentheses in declarator"); ok_ = false; return false; }
+        const size_t closePos = q;
+        pos_ = closePos + 1;
+        std::vector<int> outerDims;
+        const std::string t2 = parseDeclSuffixes(t, outerDims);
+        const size_t afterSuffixes = pos_;
+        pos_ = innerStart;
+        if (!parseDeclarator(t2, outName, outType, dims, outIsFunc)) return false;
+        // 内层解析应停在与之配对的 ')'
+        if (!at(Tok::RParen)) {
+            Diag::error(peek().loc, "expected ')' in declarator");
+            ok_ = false;
+            return false;
+        }
+        next();
+        pos_ = afterSuffixes;
+        for (int d : outerDims) dims.push_back(d);   // 外层数组维度在最后
+        return true;
+    }
+    if (!at(Tok::Ident)) {
+        Diag::error(peek().loc, "expected declarator name");
+        ok_ = false;
+        return false;
+    }
+    outName = next().text;
+    bool sawFn2 = false;
+    outType = parseDeclSuffixes(t, dims, &sawFn2);
+    if (outIsFunc) *outIsFunc = sawFn2;
+    return true;
+}
+
 // 解析类型名（带指针后缀），返回名字字符串与 resolved 指针（可为空，语义分析再解析）
 bool Parser::parseTypeName(std::string& out, Type*& resolved) {
     resolved = nullptr;
@@ -108,6 +267,19 @@ bool Parser::parseFieldList(std::vector<Field>& out) {
             Diag::error(peek().loc, "expected field type");
             ok_ = false; return false;
         }
+        if (at(Tok::LParen) && (at(Tok::Star, 1) || at(Tok::LParen, 1))) {
+            // 函数指针字段：int (*cmp)(int, int);
+            std::string nm2, ty2;
+            std::vector<int> dims2;
+            if (!parseDeclarator(tn, nm2, ty2, dims2)) return false;
+            Field f;
+            f.typeName = ty2;
+            f.name = nm2;
+            if (dims2.size() == 1) f.arraySize = dims2[0];
+            while (accept(Tok::Semicolon)) {}
+            out.push_back(f);
+            continue;
+        }
         if (!at(Tok::Ident)) {
             Diag::error(peek().loc, "expected field name");
             ok_ = false; return false;
@@ -162,6 +334,15 @@ bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVari
             const bool kwPrefix = peek().kind == Tok::Ident &&
                                   (peek().text == "enum" || peek().text == "union");
             if ((isTypeToken(peek()) || at(Tok::KwConst) || kwPrefix) &&
+                at(Tok::LParen, 1) && (at(Tok::Star, 2) || at(Tok::LParen, 2))) {
+                // 函数指针参数：T (*name)(P...)
+                if (!parseTypeName(tn, t)) return false;
+                std::string nm2, ty2;
+                std::vector<int> dims2;
+                if (!parseDeclarator(tn, nm2, ty2, dims2)) return false;
+                p.typeName = ty2;
+                p.name = nm2;
+            } else if ((isTypeToken(peek()) || at(Tok::KwConst) || kwPrefix) &&
                 (isTypeToken(peek(1)) || at(Tok::KwEnt, 1) || at(Tok::KwConst, 1) ||
                  (peek(1).kind == Tok::Ident) || at(Tok::Star, 1))) {
                 if (!parseTypeName(tn, t)) return false;
@@ -172,6 +353,13 @@ bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVari
                     p.isFnPtr = true;
                     p.fnRetTypeName = fpt->second.first;
                     p.fnParamTypeNames = fpt->second.second;
+                } else if (tn.size() > 3 && tn.compare(0, 3, "@fn") == 0) {
+                    const size_t fi3 = static_cast<size_t>(std::stoul(tn.substr(3)));
+                    if (fi3 < fnTypes_.size()) {
+                        p.isFnPtr = true;
+                        p.fnRetTypeName = fnTypes_[fi3].ret;
+                        p.fnParamTypeNames = fnTypes_[fi3].params;
+                    }
                 }
                 if (at(Tok::Ident)) p.name = next().text;
                 else { Diag::error(peek().loc, "expected parameter name"); ok_ = false; return false; }
@@ -179,11 +367,23 @@ bool Parser::parseParamList(std::vector<Param>& out, bool& hasThis, bool* isVari
                 // C 风格泛型/结构体参数: T a  或  Shape s（类型名是标识符）
                 p.typeName = next().text;
                 p.name = next().text;
+                for (int guard = 0; guard < 8; ++guard) {   // typedef 展开（函数指针 typedef → @fnN）
+                    auto it = typedefs_.find(p.typeName);
+                    if (it == typedefs_.end()) break;
+                    p.typeName = it->second;
+                }
                 auto fpt2 = fnPtrTypedefs_.find(p.typeName);
                 if (fpt2 != fnPtrTypedefs_.end()) {
                     p.isFnPtr = true;
                     p.fnRetTypeName = fpt2->second.first;
                     p.fnParamTypeNames = fpt2->second.second;
+                } else if (p.typeName.size() > 3 && p.typeName.compare(0, 3, "@fn") == 0) {
+                    const size_t fi4 = static_cast<size_t>(std::stoul(p.typeName.substr(3)));
+                    if (fi4 < fnTypes_.size()) {
+                        p.isFnPtr = true;
+                        p.fnRetTypeName = fnTypes_[fi4].ret;
+                        p.fnParamTypeNames = fnTypes_[fi4].params;
+                    }
                 }
             } else if (at(Tok::Ident) && at(Tok::Colon, 1)) {
                 p.name = next().text;
@@ -279,24 +479,17 @@ std::unique_ptr<Program> Parser::parseProgram() {
             }
             std::string tn; Type* res = nullptr;
             if (!parseTypeName(tn, res)) { ok_ = false; break; }
-            // 函数指针 typedef：typedef Ret (*Name)(P1, P2);
-            if (at(Tok::LParen) && at(Tok::Star, 1)) {
-                next(); next();
-                if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected typedef name"); ok_ = false; break; }
-                const std::string alias = next().text;
-                if (!expect(Tok::RParen, "')'")) break;
-                std::vector<std::string> params;
-                if (expect(Tok::LParen, "'('")) {
-                    while (!at(Tok::RParen) && !at(Tok::End)) {
-                        std::string ptn; Type* pt = nullptr;
-                        if (!parseTypeName(ptn, pt)) break;
-                        params.push_back(ptn);
-                        if (!accept(Tok::Comma)) break;
-                    }
-                    expect(Tok::RParen, "')'");
-                }
+            // 函数指针 typedef：typedef Ret (*Name)(P1, P2);（支持嵌套声明符）
+            if (at(Tok::LParen) && (at(Tok::Star, 1) || at(Tok::LParen, 1))) {
+                std::string alias, ty;
+                std::vector<int> dims;
+                if (!parseDeclarator(tn, alias, ty, dims)) { ok_ = false; break; }
                 expect(Tok::Semicolon, "';'");
-                fnPtrTypedefs_[alias] = {tn, params};
+                typedefs_[alias] = ty;
+                if (ty.size() > 3 && ty.compare(0, 3, "@fn") == 0) {
+                    const size_t fi2 = static_cast<size_t>(std::stoul(ty.substr(3)));
+                    if (fi2 < fnTypes_.size()) fnPtrTypedefs_[alias] = {fnTypes_[fi2].ret, fnTypes_[fi2].params};
+                }
                 if (!ok_) break;
                 continue;
             }
@@ -370,6 +563,45 @@ DeclPtr Parser::parseFunctionOrDecl() {
         Diag::error(t.loc, "expected declaration");
         ok_ = false;
         return nullptr;
+    }
+    // 函数指针声明器形式：函数返回函数指针 `R (*name(P))(Q)` 或顶层函数指针变量 `R (*name)(Q)`
+    if (at(Tok::LParen) && (at(Tok::Star, 1) || at(Tok::LParen, 1))) {
+        std::string nm2, ty2;
+        std::vector<int> dims2;
+        bool isFunc2 = false;
+        if (!parseDeclarator(retTn, nm2, ty2, dims2, &isFunc2)) { ok_ = false; return nullptr; }
+        const bool fnTy = ty2.size() > 3 && ty2.compare(0, 3, "@fn") == 0;
+        if (isFunc2 && fnTy) {
+            auto fn2 = std::make_unique<Decl>(DeclKind::Function, peek().loc);
+            fn2->name = nm2;
+            const size_t fi2 = static_cast<size_t>(std::stoul(ty2.substr(3)));
+            const FnTypeP& fp = fnTypes_[fi2];
+            fn2->retTypeName = fp.ret;
+            for (size_t i = 0; i < fp.params.size(); ++i) {
+                Param p;
+                p.typeName = fp.params[i];
+                p.name = (i < fp.names.size() && !fp.names[i].empty()) ? fp.names[i]
+                                                                      : ("p" + std::to_string(i));
+                fn2->params.push_back(p);
+            }
+            if (at(Tok::LBrace)) { fn2->body = parseBlock(); return fn2; }
+            if (accept(Tok::Semicolon)) return fn2;     // 原型
+            Diag::error(peek().loc, "expected '{' or ';' after function declarator");
+            ok_ = false;
+            return nullptr;
+        }
+        // 顶层函数指针变量（含数组）
+        auto gv = std::make_unique<Decl>(DeclKind::Var, peek().loc);
+        gv->name = nm2;
+        gv->retTypeName = ty2;
+        if (dims2.size() == 1) gv->arraySize = dims2[0];
+        else if (dims2.size() >= 2) { gv->arraySize = dims2[0] * dims2[1]; gv->arrayDim2 = dims2[1]; }
+        if (accept(Tok::Assign)) {
+            if (at(Tok::LBrace)) parseBraceInit(gv->fieldInits);
+            else gv->init = parseExpr();
+        }
+        expect(Tok::Semicolon, "';'");
+        return gv;
     }
     if (!at(Tok::Ident)) {
         Diag::error(peek().loc, "expected function name");
@@ -693,17 +925,9 @@ StmtPtr Parser::parseStmt() {
             while (at(Tok::Star, k)) ++k;
             if (at(Tok::Ident, k)) return parseVarDecl(false);
         }
-        if (t2.kind == Tok::LParen && at(Tok::Star, 2)) {
-            // T (*name)(...) 或 T (*name[N])(...) 或嵌套 T (*(*h)(...))(...)
-            if (at(Tok::Ident, 3)) return parseVarDecl(false);
-            if (at(Tok::LParen, 3)) {
-                Diag::error(peek().loc, "嵌套函数指针声明符暂不支持：请用 typedef 拆开（如 typedef int (*Inner)(int); Inner (*f)(int);）");
-                ok_ = false;
-                // 跳过该声明到分号，避免后续误解析
-                while (!at(Tok::Semicolon) && !at(Tok::End)) next();
-                if (at(Tok::Semicolon)) next();
-                return std::make_unique<Stmt>(StmtKind::Empty, t.loc);
-            }
+        if (t2.kind == Tok::LParen && (at(Tok::Star, 2) || at(Tok::LParen, 2))) {
+            // T (*name)(...) / T (*name[N])(...) / 嵌套 T (*(*h)(P))(Q)
+            if (at(Tok::Ident, 3) || at(Tok::LParen, 3) || at(Tok::Star, 3)) return parseVarDecl(false);
         }
         if (t2.kind == Tok::KwEnt && peek(2).kind == Tok::Ident) { next(); return parseVarDecl(false); }
     }
@@ -711,16 +935,9 @@ StmtPtr Parser::parseStmt() {
     // 结构体/协议/泛型类型名的 C 风格声明: Shape s = {...};  Shape *p = &c;
     // （歧义：`x * y;` 乘法语句会被当作声明，属已知取舍，与 C 的 typedef 消歧同理）
     // 函数指针 typedef 作类型的声明：Inner (*h)(u32) —— 需要与表达式区分
-    if (t.kind == Tok::Ident && peek(1).kind == Tok::LParen && at(Tok::Star, 2) &&
-        (typeNames_.count(t.text) || fnPtrTypedefs_.count(t.text))) {
-        if (at(Tok::Ident, 3)) return parseVarDecl(false);
-        if (at(Tok::LParen, 3)) {
-            Diag::error(peek().loc, "嵌套函数指针声明符暂不支持：请用 typedef 拆开（如 typedef int (*Inner)(int); Inner (*f)(int);）");
-            ok_ = false;
-            while (!at(Tok::Semicolon) && !at(Tok::End)) next();
-            if (at(Tok::Semicolon)) next();
-            return std::make_unique<Stmt>(StmtKind::Empty, t.loc);
-        }
+    if (t.kind == Tok::Ident && peek(1).kind == Tok::LParen && (at(Tok::Star, 2) || at(Tok::LParen, 2)) &&
+        (typeNames_.count(t.text) || fnPtrTypedefs_.count(t.text) || typedefs_.count(t.text))) {
+        if (at(Tok::Ident, 3) || at(Tok::LParen, 3) || at(Tok::Star, 3)) return parseVarDecl(false);
     }
     if (t.kind == Tok::Ident && peek(1).kind == Tok::Ident) return parseVarDecl(false);
     if (t.kind == Tok::Ident && peek(1).kind == Tok::Star && peek(2).kind == Tok::Ident)
@@ -938,35 +1155,19 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
             return s;
         }
     }
-    // 函数指针声明：T (*name)(P1, P2) 或 T (*name[N])(P1, P2)
-    if (at(Tok::LParen) && at(Tok::Star, 1)) {
-        next(); next();   // ( *
-        if (at(Tok::LParen)) {
-            Diag::error(peek().loc, "嵌套函数指针声明符暂不支持：请用 typedef 拆开（如 typedef int (*Inner)(int); Inner (*f)(int);）");
-            ok_ = false;
-            while (!at(Tok::Semicolon) && !at(Tok::End)) next();
-            if (at(Tok::Semicolon)) next();
-            return nullptr;
+    // 函数指针声明器：T (*name)(P1, P2) / T (*name[N])(P) / 嵌套 T (*(*h)(P))(Q)
+    if (at(Tok::LParen) && (at(Tok::Star, 1) || at(Tok::LParen, 1))) {
+        std::string nm2, ty2;
+        std::vector<int> dims2;
+        if (!parseDeclarator(s->varDecl->typeName, nm2, ty2, dims2)) { ok_ = false; return nullptr; }
+        s->varDecl->name = nm2;
+        s->varDecl->typeName = ty2;
+        if (dims2.size() == 1) s->varDecl->arraySize = dims2[0];
+        else if (dims2.size() >= 2) { s->varDecl->arraySize = dims2[0] * dims2[1]; s->varDecl->arrayDim2 = dims2[1]; }
+        if (accept(Tok::Assign)) {
+            if (at(Tok::LBrace)) parseBraceInit(s->varDecl->fieldInits);
+            else s->varDecl->init = parseExpr();
         }
-        if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected function pointer name"); ok_ = false; return nullptr; }
-        s->varDecl->name = next().text;
-        s->varDecl->isFnPtr = true;
-        s->varDecl->fnRetTypeName = s->varDecl->typeName;
-        if (accept(Tok::LBracket)) {   // 函数指针数组：T (*ops[N])(P)
-            if (at(Tok::Int)) s->varDecl->arraySize = static_cast<int>(next().intVal);
-            else { Diag::error(peek().loc, "array size must be a constant integer"); ok_ = false; }
-            expect(Tok::RBracket, "']'");
-        }
-        if (!expect(Tok::RParen, "')'")) { ok_ = false; return nullptr; }
-        if (!expect(Tok::LParen, "'('")) { ok_ = false; return nullptr; }
-        while (!at(Tok::RParen) && !at(Tok::End)) {
-            std::string ptn; Type* pt = nullptr;
-            if (!parseTypeName(ptn, pt)) { Diag::error(peek().loc, "expected param type"); ok_ = false; return nullptr; }
-            s->varDecl->fnParamTypeNames.push_back(ptn);
-            if (!accept(Tok::Comma)) break;
-        }
-        if (!expect(Tok::RParen, "')'")) { ok_ = false; return nullptr; }
-        if (accept(Tok::Assign)) s->varDecl->init = parseExpr();   // = 函数名
         expect(Tok::Semicolon, "';'");
         return s;
     }

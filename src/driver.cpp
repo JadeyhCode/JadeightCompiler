@@ -970,6 +970,7 @@ int main(int argc, char* argv[]) {
     timer.tick("parse");
     Sema sema(prog.get());
     sema.fnPtrTypeNames = parser.fnPtrNames();
+    sema.fnTypes = parser.fnTypesCopy();
     if (!sema.run()) {
         std::cerr << "j8c: 语义分析失败\n";
         return 1;

@@ -38,6 +38,17 @@ void Diag::note(const std::string& msg) {
 Type* Type::make(TypeKind k) { auto* t = new Type; t->kind = k; return t; }
 Type* Type::makePtr(Type* p) { auto* t = new Type; t->kind = TypeKind::Ptr; t->pointee = p; return t; }
 Type* Type::makeStruct(const std::string& n) { auto* t = new Type; t->kind = TypeKind::Struct; t->name = n; return t; }
+// 函数指针类型：值语义等同于 void*（8 字节代码地址），额外携带签名（fnRet/fnParams），
+// 这样所有既有的指针规则（比较、强转、赋值、打印）自动适用，同时能按签名调用与检查。
+Type* Type::makeFnPtr(Type* ret, const std::vector<Type*>& params) {
+    auto* t = new Type;
+    t->kind = TypeKind::Ptr;
+    t->pointee = Type::make(TypeKind::Void);
+    t->fnRet = ret;
+    t->fnRetShared = std::shared_ptr<Type>(ret);
+    for (Type* p : params) { t->fnParams.push_back(p); t->fnParamsShared.push_back(std::shared_ptr<Type>(p)); }
+    return t;
+}
 Type* Type::makeExist(const std::string& p) { auto* t = new Type; t->kind = TypeKind::Exist; t->name = p; return t; }
 Type* Type::makeGeneric(const std::string& n) { auto* t = new Type; t->kind = TypeKind::GenericParam; t->name = n; return t; }
 Type* Type::err() { auto* t = new Type; t->kind = TypeKind::Err; return t; }
@@ -57,7 +68,29 @@ std::string Type::str() const {
         case TypeKind::Bool: return "bool";
         case TypeKind::Char: return "char";
         case TypeKind::Ent: return "ent";
-        case TypeKind::Ptr: return pointee ? (pointee->str() + "*") : "void*";
+        case TypeKind::Ptr: {
+            if (fnRet) {
+                std::string r = "fn(";
+                for (size_t i2 = 0; i2 < fnParams.size(); ++i2) {
+                    if (i2) r += ",";
+                    r += fnParams[i2] ? fnParams[i2]->str() : "?";
+                }
+                r += ")->";
+                r += fnRet->str();
+                return r;
+            }
+            return pointee ? (pointee->str() + "*") : "void*";
+        }
+        case TypeKind::FnPtr: {
+            std::string r = "fn(";
+            for (size_t i2 = 0; i2 < fnParams.size(); ++i2) {
+                if (i2) r += ",";
+                r += fnParams[i2] ? fnParams[i2]->str() : "?";
+            }
+            r += ")->";
+            r += fnRet ? fnRet->str() : "void";
+            return r;
+        }
         case TypeKind::Struct: return name;
         case TypeKind::Exist: return name;
         case TypeKind::GenericParam: return name;
@@ -69,6 +102,12 @@ bool Type::equals(const Type* o) const {
     if (!o) return false;
     if (kind != o->kind) return false;
     if (kind == TypeKind::Ptr) return pointee->equals(o->pointee);
+    if (kind == TypeKind::FnPtr) {
+        if (fnParams.size() != o->fnParams.size()) return false;
+        for (size_t i = 0; i < fnParams.size(); ++i)
+            if (!fnParams[i]->equals(o->fnParams[i])) return false;
+        return fnRet->equals(o->fnRet);
+    }
     if (kind == TypeKind::Struct || kind == TypeKind::Exist ||
         kind == TypeKind::GenericParam) return name == o->name;
     return true;

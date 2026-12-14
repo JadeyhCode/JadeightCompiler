@@ -266,6 +266,11 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
                     break;
                 }
                 case UnaryOp::Deref: {
+                    if (e->lhs->type && e->lhs->type->isFnPtr()) {
+                        // 函数指针解引用 = 同一函数地址（C 的函数指示符退化）
+                        emitExpr(e->lhs.get(), inst);
+                        break;
+                    }
                     emitExpr(e->lhs.get(), inst);   // 地址
                     if (!t->isStruct() && t->kind != TypeKind::Exist) {
                         // 值 = load（结构体/存在类型：地址即值）
@@ -279,6 +284,11 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
                     break;
                 }
                 case UnaryOp::AddrOf:
+                    if (e->lhs->kind == ExprKind::FuncAddr) {
+                        // &函数名 = 函数地址本身
+                        emitExpr(e->lhs.get(), inst);
+                        break;
+                    }
                     emitAddress(e->lhs.get(), inst);
                     break;
                 case UnaryOp::PreInc: case UnaryOp::PreDec:
@@ -978,6 +988,15 @@ void CodeGen::callHelper(const std::string& name, int argWidth, FuncInstance* in
 
 void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     ResolvedCall* rc = e->resolved;
+    // 目标地址来自表达式时先求值并存进帧内临时槽：它的求值本身可能是一次调用，
+    // 会把实参寄存器 R4+ 覆盖掉（如 pick(1)(10)），所以必须在参数之后再装 R3。
+    int tgtSlot = -1;
+    if (rc->fnPtrSlot < 0) {
+        emitExpr(e->lhs.get(), inst);
+        popReg(0, 8);
+        tgtSlot = tempOffset(inst, 2);
+        storeSlot(0, 8, tgtSlot);
+    }
     // 参数求值到 R4+i
     for (size_t i = 0; i < e->args.size(); ++i) {
         emitExpr(e->args[i].get(), inst);
@@ -989,9 +1008,7 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     }
     // 目标地址（函数指针变量；按 varId 查当前帧偏移）
     if (rc->fnPtrSlot < 0) {
-        // 目标来自 lhs 表达式（函数指针数组元素等）
-        emitExpr(e->lhs.get(), inst);
-        popReg(3, 8);
+        loadSlot(3, 8, tgtSlot);
     } else {
         auto it = inst->slots.find(rc->fnPtrSlot);
         if (it == inst->slots.end()) { Diag::error(e->loc, "internal: function pointer slot not found"); pushConst(8, 0); return; }

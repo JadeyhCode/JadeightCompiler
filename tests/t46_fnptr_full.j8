@@ -1,0 +1,50 @@
+// t46: C 函数指针完整形态（嵌套声明符 / 数组 / 结构体字段 / 参数 / 返回 / &fn / (*fp) / 链式调用）
+typedef u32 (*Inner)(u32);
+typedef struct { int (*op)(int); int (*op2)(int, int); } Ops;
+
+static int inc(int x) { return x + 1; }
+static int dbl(int x) { return x * 2; }
+static int add(int a, int b) { return a + b; }
+static Inner pick(u32 x) { return inc; }
+static Inner pick2(u32 x) { return dbl; }
+
+// 返回函数指针的函数（原始声明符形式，不靠 typedef）
+static u32 (*pick3(u32 x))(u32) { return dbl; }
+
+// 函数指针参数（原始声明符形式）
+static int apply(int (*f)(int), int x) { return f(x); }
+static int apply2(int (*f)(int, int), int a, int b) { return f(a, b); }
+
+void main() {
+    // 嵌套声明符变量 + 空指针比较
+    u32 (*(*h)(u32))(u32) = pick2;
+    print(h(1)(5));                       // dbl(5) = 10
+    u32 (*(*z)(u32))(u32) = 0;
+    print(z == 0);
+
+    // 直接声明的函数指针数组 + 花括号初始化
+    u32 (*tbl[2])(u32) = { inc, dbl };
+    print(tbl[0](7));
+    print(tbl[1](7));
+
+    // 结构体字段调用
+    Ops o;
+    o.op = inc;
+    o.op2 = add;
+    print(o.op(41));
+    print(o.op2(30, 12));
+
+    // 函数指针参数
+    print(apply(inc, 7));
+    print(apply2(add, 100, 23));
+
+    // &fn / (*fp) / (**fp)
+    int (*fp)(int) = &inc;
+    print(fp(1));
+    print((*fp)(2));
+    print((**fp)(3));
+
+    // 链式调用：返回函数指针的函数
+    print(pick(1)(10));
+    print(pick3(1)(6));
+}

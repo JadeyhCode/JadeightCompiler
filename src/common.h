@@ -37,7 +37,15 @@ enum class TypeKind : uint8_t {
     Ent,    // ECS entity handle (u32)
     Exist,  // protocol existential box {data*, vt*}
     GenericParam,
+    FnPtr,  // 带签名的函数指针（8 字节代码地址）：fnRet / fnParams
     Err,
+};
+
+// 解析期函数指针类型描述（类型名 "@fnN" 指向它；sema 负责解析成 Type::FnPtr）
+struct FnTypeP {
+    std::string ret;
+    std::vector<std::string> params;
+    std::vector<std::string> names;   // 形参名（声明为函数定义时用；可为空串）
 };
 
 struct Type {
@@ -45,9 +53,15 @@ struct Type {
     std::string name;              // Struct/Exist/GenericParam 的名字
     Type* pointee = nullptr;       // Ptr
     std::shared_ptr<Type> pointeeShared; // 生命周期管理（简单起见用 shared_ptr 存根）
+    // FnPtr：返回值与参数类型（签名在类型层，支持嵌套的函数指针类型）
+    Type* fnRet = nullptr;
+    std::shared_ptr<Type> fnRetShared;
+    std::vector<Type*> fnParams;
+    std::vector<std::shared_ptr<Type>> fnParamsShared;
 
     static Type* make(TypeKind k);
     static Type* makePtr(Type* pointee);
+    static Type* makeFnPtr(Type* ret, const std::vector<Type*>& params);
     static Type* makeStruct(const std::string& n);
     static Type* makeExist(const std::string& protocolName);
     static Type* makeGeneric(const std::string& n);
@@ -59,6 +73,7 @@ struct Type {
     bool isFloat() const { return kind == TypeKind::F64; }
     bool isNumeric() const { return isInt() || isFloat(); }
     bool isPointer() const { return kind == TypeKind::Ptr; }
+    bool isFnPtr() const { return kind == TypeKind::Ptr && fnRet != nullptr; }
     bool isStruct() const { return kind == TypeKind::Struct; }
     std::string str() const;
     bool equals(const Type* o) const;
@@ -72,7 +87,7 @@ inline int typeWidth(const Type* t) {
         case TypeKind::U16: case TypeKind::I16: return 2;
         case TypeKind::U32: case TypeKind::I32: case TypeKind::Ent: return 4;
         case TypeKind::U64: case TypeKind::I64: case TypeKind::F64:
-        case TypeKind::Ptr: case TypeKind::GenericParam: return 8;
+        case TypeKind::Ptr: case TypeKind::GenericParam: case TypeKind::FnPtr: return 8;
         case TypeKind::Struct: return -1; // 由结构体表决定
         case TypeKind::Exist: return 16;
         default: return 0;
