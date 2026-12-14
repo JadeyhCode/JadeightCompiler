@@ -1,0 +1,31 @@
+// t45: 函数指针声明符的几种写法（直接声明 / 数组 / typedef 返回 / 返回函数指针）
+typedef u32 (*F)(u32);
+typedef u32 (*Inner)(u32);
+
+static u32 inc(u32 x) { return x + 1; }
+static u32 dbl(u32 x) { return x * 2; }
+static F pick(u32 x) { return inc; }
+static Inner pick2(u32 x) { return dbl; }
+
+void main() {
+    u32 (*f)(u32) = inc;          // 直接声明 + 初始化
+    print(f(5));
+
+    u32 (*ops[2])(u32);           // 直接声明的函数指针数组
+    ops[0] = inc;
+    ops[1] = dbl;
+    print(ops[0](10));
+    print(ops[1](10));
+
+    F g = pick(1);                // 函数返回函数指针（typedef 返回类型）
+    print(g(7));
+
+    Inner (*h)(u32) = pick2;      // 返回函数指针的函数指针（typedef 拆开）
+    Inner k = h(1);
+    print(k(21));
+
+    u32 (*w)(u32) = 0;            // 空函数指针比较
+    print(w == 0);
+    u32 (*w2)(u32) = inc;
+    print(w2 == 0);
+}

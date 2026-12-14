@@ -693,12 +693,35 @@ StmtPtr Parser::parseStmt() {
             while (at(Tok::Star, k)) ++k;
             if (at(Tok::Ident, k)) return parseVarDecl(false);
         }
-        if (t2.kind == Tok::LParen && at(Tok::Star, 2) && at(Tok::Ident, 3)) return parseVarDecl(false);
+        if (t2.kind == Tok::LParen && at(Tok::Star, 2)) {
+            // T (*name)(...) 或 T (*name[N])(...) 或嵌套 T (*(*h)(...))(...)
+            if (at(Tok::Ident, 3)) return parseVarDecl(false);
+            if (at(Tok::LParen, 3)) {
+                Diag::error(peek().loc, "嵌套函数指针声明符暂不支持：请用 typedef 拆开（如 typedef int (*Inner)(int); Inner (*f)(int);）");
+                ok_ = false;
+                // 跳过该声明到分号，避免后续误解析
+                while (!at(Tok::Semicolon) && !at(Tok::End)) next();
+                if (at(Tok::Semicolon)) next();
+                return std::make_unique<Stmt>(StmtKind::Empty, t.loc);
+            }
+        }
         if (t2.kind == Tok::KwEnt && peek(2).kind == Tok::Ident) { next(); return parseVarDecl(false); }
     }
     if (t.kind == Tok::KwEnt && peek(1).kind == Tok::Ident) return parseVarDecl(false);
     // 结构体/协议/泛型类型名的 C 风格声明: Shape s = {...};  Shape *p = &c;
     // （歧义：`x * y;` 乘法语句会被当作声明，属已知取舍，与 C 的 typedef 消歧同理）
+    // 函数指针 typedef 作类型的声明：Inner (*h)(u32) —— 需要与表达式区分
+    if (t.kind == Tok::Ident && peek(1).kind == Tok::LParen && at(Tok::Star, 2) &&
+        (typeNames_.count(t.text) || fnPtrTypedefs_.count(t.text))) {
+        if (at(Tok::Ident, 3)) return parseVarDecl(false);
+        if (at(Tok::LParen, 3)) {
+            Diag::error(peek().loc, "嵌套函数指针声明符暂不支持：请用 typedef 拆开（如 typedef int (*Inner)(int); Inner (*f)(int);）");
+            ok_ = false;
+            while (!at(Tok::Semicolon) && !at(Tok::End)) next();
+            if (at(Tok::Semicolon)) next();
+            return std::make_unique<Stmt>(StmtKind::Empty, t.loc);
+        }
+    }
     if (t.kind == Tok::Ident && peek(1).kind == Tok::Ident) return parseVarDecl(false);
     if (t.kind == Tok::Ident && peek(1).kind == Tok::Star && peek(2).kind == Tok::Ident)
         return parseVarDecl(false);
@@ -915,13 +938,25 @@ StmtPtr Parser::parseVarDecl(bool isConst, bool isStatic) {
             return s;
         }
     }
-    // 函数指针声明：T (*name)(P1, P2)
+    // 函数指针声明：T (*name)(P1, P2) 或 T (*name[N])(P1, P2)
     if (at(Tok::LParen) && at(Tok::Star, 1)) {
         next(); next();   // ( *
+        if (at(Tok::LParen)) {
+            Diag::error(peek().loc, "嵌套函数指针声明符暂不支持：请用 typedef 拆开（如 typedef int (*Inner)(int); Inner (*f)(int);）");
+            ok_ = false;
+            while (!at(Tok::Semicolon) && !at(Tok::End)) next();
+            if (at(Tok::Semicolon)) next();
+            return nullptr;
+        }
         if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected function pointer name"); ok_ = false; return nullptr; }
         s->varDecl->name = next().text;
         s->varDecl->isFnPtr = true;
         s->varDecl->fnRetTypeName = s->varDecl->typeName;
+        if (accept(Tok::LBracket)) {   // 函数指针数组：T (*ops[N])(P)
+            if (at(Tok::Int)) s->varDecl->arraySize = static_cast<int>(next().intVal);
+            else { Diag::error(peek().loc, "array size must be a constant integer"); ok_ = false; }
+            expect(Tok::RBracket, "']'");
+        }
         if (!expect(Tok::RParen, "')'")) { ok_ = false; return nullptr; }
         if (!expect(Tok::LParen, "'('")) { ok_ = false; return nullptr; }
         while (!at(Tok::RParen) && !at(Tok::End)) {
