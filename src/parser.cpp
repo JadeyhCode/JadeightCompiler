@@ -78,16 +78,16 @@ bool Parser::parseFnParamTypes(std::vector<std::string>& out, std::vector<std::s
             return false;
         }
         std::string ty = base;
+        std::string pname;
         if (at(Tok::LParen) && (at(Tok::Star, 1) || at(Tok::LParen, 1))) {
             std::string nm2;
             std::vector<int> dims2;
             if (parseDeclarator(base, nm2, ty, dims2)) {
-                // 归一：指针到函数指针（@fn*）视作 @fn
+                pname = nm2;          // 函数指针形参的名字由声明器解析出来
             }
         }
         out.push_back(ty);
-        std::string pname;
-        if (at(Tok::Ident)) pname = next().text;   // 可选参数名
+        if (pname.empty() && at(Tok::Ident)) pname = next().text;   // 可选参数名
         if (names) names->push_back(pname);
         if (accept(Tok::LBracket)) {           // 数组参数退化为指针
             if (at(Tok::Int)) next();

@@ -89,6 +89,8 @@ struct ResolvedCall {
     bool isIndirect = false;
     int fnPtrSlot = 0;                 // 函数指针变量在帧内的偏移
     bool isClosure = false;            // 目标变量是闭包：调用前把 env 放进 R7
+    std::string fnPtrGlobal;           // 目标变量是全局函数指针：静态区里的名字（G::name）
+    bool fnSlotGlobal() const { return !fnPtrGlobal.empty(); }
     int indRetBytes = 0;
     int indArgBytes = 0;
     std::vector<Type*> indParamTypes;

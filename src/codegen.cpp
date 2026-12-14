@@ -705,6 +705,33 @@ void CodeGen::emitPrologue(FuncInstance* inst) {
         writeGlobal("__j8_bcbase", true, 0);
         if (fntabOff_ >= 0) writeGlobal("__j8_fntab", false, fntabOff_);
     }
+    // 全局函数指针初值：静态数据里无法编码运行期代码地址（bcBase+入口），改在 prologue 写
+    if (inst->isMain) {
+        for (Decl* gd : sema_->globalDecls) {
+            if (!gd) continue;
+            auto so = staticOff_.find("G::" + gd->name);
+            if (so == staticOff_.end()) continue;
+            auto storeFnAt = [&](Expr* fx, int relOff) {
+                pushStaticsBase(inst);
+                pushConst(8, static_cast<uint64_t>(so->second + relOff));
+                insT(OP_ADD, TD_PTR);
+                popReg(1, 8);
+                const int tSlot = tempOffset(inst, 3);
+                storeSlot(1, 8, tSlot);
+                emitExpr(fx, inst);
+                popReg(0, 8);
+                storePtr(0, 8, tSlot);
+            };
+            if (std::getenv("J8_DBG_FNG")) std::fprintf(stderr, "[fnglob] %s init=%d\n", gd->name.c_str(), gd->init ? (int)gd->init->kind : -1);
+            if (gd->init && gd->init->kind == ExprKind::FuncAddr) {
+                storeFnAt(gd->init.get(), 0);
+            }
+            for (size_t i = 0; i < gd->fieldInits.size(); ++i) {
+                if (!gd->fieldInits[i] || gd->fieldInits[i]->kind != ExprKind::FuncAddr) continue;
+                storeFnAt(gd->fieldInits[i].get(), static_cast<int>(i) * 8);
+            }
+        }
+    }
     em_.comment("初始化 ECS world");
         ins(OP_NEW_ARRAY, std::to_string(sema_->worldBytes) + " 0", "world heap");
         insT(OP_LOAD, kRegLoad(VmNum::U64), "R13, 0, 0", "worldPtr -> R13");

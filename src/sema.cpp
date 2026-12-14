@@ -644,6 +644,23 @@ void Sema::buildTables() {
                 w = d->arraySize * w;
             }
             vs.width = w > 0 ? w : 8;
+            // 函数指针全局变量：签名从类型取（g(1) 可解析）
+            if (gt && gt->isFnPtr()) {
+                vs.isFnPtr = true;
+                vs.fnRetType = gt->fnRet;
+                vs.fnRetBytes = sizeOf(gt->fnRet);
+                vs.width = 8;
+                int abg = 0;
+                for (Type* ptg : gt->fnParams) { vs.fnParamTypes.push_back(ptg); abg += sizeOf(ptg); }
+                vs.fnArgBytes = abg;
+                if (d->arraySize > 0) {
+                    vs.isArray = true;
+                    vs.type = Type::makePtr(gt);
+                    vs.width = 8 * d->arraySize;
+                } else {
+                    vs.type = gt;
+                }
+            }
             globals[d->name] = std::move(vs);
             globalDecls.push_back(d.get());
         } else if (d->kind == DeclKind::Struct) {
@@ -2275,6 +2292,7 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
                 int vid = -1;
                 for (auto& [id, vs] : inst->slots) if (&vs == fv) { vid = id; break; }
                 e->resolved->fnPtrSlot = vid;   // 变量 id（偏移在帧布局后才确定）
+            if (vid < 0 && fv->isStatic) e->resolved->fnPtrGlobal = fv->name;
             e->resolved->isClosure = fv->isClosure;
             }
             e->resolved->indRetBytes = fv->fnRetBytes;

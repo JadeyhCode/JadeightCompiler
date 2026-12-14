@@ -1,0 +1,24 @@
+// t47: 函数指针进阶 —— signal 风格声明符、全局函数指针变量/数组、返回值的链式调用
+static int on_a(int x) { return x + 100; }
+static int on_b(int x) { return x + 200; }
+
+// 返回函数指针、且形参里又有函数指针（signal 风格声明符）
+static int (*pick(int which, int (*h)(int)))(int) {
+    if (which == 0) return h;
+    return on_b;
+}
+
+static int (*g)(int) = on_a;                     // 全局函数指针变量
+static int (*gtbl[2])(int) = { on_a, on_b };     // 全局函数指针数组
+
+void main() {
+    print(pick(0, on_a)(5));
+    print(pick(1, on_a)(5));
+    print(g(1));
+    print(gtbl[0](2));
+    print(gtbl[1](2));
+    int (*local)(int);
+    local = pick(0, g);
+    print(local(0));
+    print(g(3) + on_a(3));
+}

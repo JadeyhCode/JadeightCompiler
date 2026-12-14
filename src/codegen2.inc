@@ -1007,7 +1007,22 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
         popReg(4 + static_cast<int>(i), w);
     }
     // 目标地址（函数指针变量；按 varId 查当前帧偏移）
-    if (rc->fnPtrSlot < 0) {
+    if (rc->fnSlotGlobal()) {
+        // 全局函数指针：值在静态区
+        auto so = staticOff_.find("G::" + rc->fnPtrGlobal);
+        if (so != staticOff_.end()) {
+            pushStaticsBase(inst);
+            pushConst(8, static_cast<uint64_t>(so->second));
+            insT(OP_ADD, TD_PTR);
+            popReg(1, 8);
+            const int tmpS = tempOffset(inst, 3);
+            storeSlot(1, 8, tmpS);
+            loadPtr(3, 8, tmpS);
+        } else {
+            pushConst(8, 0);
+            popReg(3, 8);
+        }
+    } else if (rc->fnPtrSlot < 0) {
         loadSlot(3, 8, tgtSlot);
     } else {
         auto it = inst->slots.find(rc->fnPtrSlot);
