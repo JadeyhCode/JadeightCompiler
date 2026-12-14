@@ -22,6 +22,7 @@ struct VarSlot {
     bool isClosure = false;  // 闭包变量：{fn, env} 16 字节（8 字节函数地址 + 8 字节 env 指针）
     bool isStatic = false;   // static 局部：存储在堆块（R15 基址）
     bool isFnPtr = false;    // 函数指针变量
+    bool fnVariadic = false; // 函数指针签名带 ...（fnParamTypes 只存固定形参）
     int fnRetBytes = 0;
     int fnArgBytes = 0;
     std::vector<Type*> fnParamTypes;
@@ -93,6 +94,7 @@ struct ResolvedCall {
     bool fnSlotGlobal() const { return !fnPtrGlobal.empty(); }
     int indRetBytes = 0;
     int indArgBytes = 0;
+    bool indVariadic = false;          // 变参函数指针间接调用
     std::vector<Type*> indParamTypes;
     Type* indRetType = nullptr;
 };

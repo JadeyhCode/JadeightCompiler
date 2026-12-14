@@ -209,19 +209,38 @@ int Sema::structSize(Decl* d) {
     return d->structSize;
 }
 
+// 函数名作为函数指针类型：变参函数排除隐藏 __va 形参，并标 fnVariadic
+static Type* fnPtrTypeOf(FuncInstance* fi) {
+    if (fi->fn && fi->fn->isVariadic && !fi->paramTypes.empty()) {
+        std::vector<Type*> ps(fi->paramTypes.begin(), fi->paramTypes.end() - 1);
+        Type* t = Type::makeFnPtr(fi->retType, ps);
+        t->fnVariadic = true;
+        return t;
+    }
+    return Type::makeFnPtr(fi->retType, fi->paramTypes);
+}
+
 Type* Sema::resolveType(const std::string& typeName, const std::map<std::string, Type*>* env) {
-    // 函数指针类型 "@fnN"：指向函数指针的指针仍是同一个 8 字节代码地址类型
+    // 函数指针类型 "@fnN" 及其外层指针 "@fnN*"（指向函数指针的指针）...
     {
         std::string nm = typeName;
-        while (!nm.empty() && nm.back() == '*') nm.pop_back();
+        size_t stars = 0;
+        while (!nm.empty() && nm.back() == '*') { nm.pop_back(); ++stars; }
         if (nm.size() > 3 && nm.compare(0, 3, "@fn") == 0) {
             size_t idx = 0;
             try { idx = static_cast<size_t>(std::stoul(nm.substr(3))); } catch (...) { idx = static_cast<size_t>(-1); }
             if (idx < fnTypes.size()) {
                 Type* ret = resolveType(fnTypes[idx].ret, env);
                 std::vector<Type*> ps;
-                for (auto& pt : fnTypes[idx].params) ps.push_back(resolveType(pt, env));
-                return Type::makeFnPtr(ret, ps);
+                bool variadic = false;
+                for (auto& pt : fnTypes[idx].params) {
+                    if (pt == "...") { variadic = true; continue; }
+                    ps.push_back(resolveType(pt, env));
+                }
+                Type* t = Type::makeFnPtr(ret, ps);
+                t->fnVariadic = variadic;
+                for (size_t i = 0; i < stars; ++i) t = Type::makePtr(t);
+                return t;
             }
         }
     }
@@ -647,11 +666,13 @@ void Sema::buildTables() {
             // 函数指针全局变量：签名从类型取（g(1) 可解析）
             if (gt && gt->isFnPtr()) {
                 vs.isFnPtr = true;
+                vs.fnVariadic = gt->fnVariadic;
                 vs.fnRetType = gt->fnRet;
                 vs.fnRetBytes = sizeOf(gt->fnRet);
                 vs.width = 8;
                 int abg = 0;
                 for (Type* ptg : gt->fnParams) { vs.fnParamTypes.push_back(ptg); abg += sizeOf(ptg); }
+                if (gt->fnVariadic) abg += 8;   // 隐藏 __va 指针
                 vs.fnArgBytes = abg;
                 if (d->arraySize > 0) {
                     vs.isArray = true;
@@ -1022,7 +1043,7 @@ bool Sema::resolveLambda(Expr* e, FuncInstance* inst, const std::vector<Type*>& 
     auto it = std::find(instances.begin(), instances.end(), fi);
     e->kind = ExprKind::FuncAddr;
     e->fnIdx = static_cast<int>(it - instances.begin());
-    e->type = Type::makeFnPtr(fi->retType, fi->paramTypes);
+    e->type = fnPtrTypeOf(fi);
     e->synthFnName = dp->name;
     return true;
 }
@@ -1150,10 +1171,12 @@ bool Sema::buildInstance(FuncSym* sym, const std::map<std::string, Type*>& env, 
         // 函数指针参数：签名从类型（@fnN）或参数描述取
         if (vs.type && vs.type->isFnPtr() && !(i < d->params.size() && d->params[i].isFnPtr)) {
             vs.isFnPtr = true;
+            vs.fnVariadic = vs.type->fnVariadic;
             vs.fnRetType = vs.type->fnRet;
             vs.fnRetBytes = sizeOf(vs.fnRetType);
             int ab3 = 0;
             for (Type* pt3 : vs.type->fnParams) { vs.fnParamTypes.push_back(pt3); ab3 += sizeOf(pt3); }
+            if (vs.fnVariadic) ab3 += 8;
             vs.fnArgBytes = ab3;
         } else if (i < d->params.size() && d->params[i].isFnPtr) {
             vs.isFnPtr = true;
@@ -1161,10 +1184,12 @@ bool Sema::buildInstance(FuncSym* sym, const std::map<std::string, Type*>& env, 
             vs.fnRetBytes = sizeOf(vs.fnRetType);
             int ab2 = 0;
             for (auto& ptn2 : d->params[i].fnParamTypeNames) {
+                if (ptn2 == "...") { vs.fnVariadic = true; continue; }
                 Type* pt2 = resolveType(ptn2, &env);
                 vs.fnParamTypes.push_back(pt2);
                 ab2 += sizeOf(pt2);
             }
+            if (vs.fnVariadic) ab2 += 8;
             vs.fnArgBytes = ab2;
         }
         int id = nextVarId_++;
@@ -1468,10 +1493,12 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
             if (!vd->isFnPtr && t && t->isFnPtr()) {
                 // 类型层的函数指针（@fnN 解析而来）：从类型取签名
                 vs.isFnPtr = true;
+                vs.fnVariadic = t->fnVariadic;
                 vs.fnRetType = t->fnRet;
                 vs.fnRetBytes = sizeOf(t->fnRet);
                 int ab0 = 0;
                 for (Type* pt : t->fnParams) { vs.fnParamTypes.push_back(pt); ab0 += sizeOf(pt); }
+                if (vs.fnVariadic) ab0 += 8;
                 vs.fnArgBytes = ab0;
                 if (vd->arraySize > 0) {
                     vs.isArray = true;
@@ -1497,10 +1524,12 @@ bool Sema::checkStmt(Stmt* s, FuncInstance* inst, Type* retType) {
                 vs.fnRetBytes = sizeOf(vs.fnRetType);
                 int ab = 0;
                 for (auto& ptn : vd->fnParamTypeNames) {
+                    if (ptn == "...") { vs.fnVariadic = true; continue; }
                     Type* pt = resolveType(ptn, &inst->typeEnv);
                     vs.fnParamTypes.push_back(pt);
                     ab += sizeOf(pt);
                 }
+                if (vs.fnVariadic) ab += 8;
                 vs.fnArgBytes = ab;
             }
             vs.isArray = vd->arraySize > 0;
@@ -1783,7 +1812,7 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                     if (it != instances.end()) {
                         e->kind = ExprKind::FuncAddr;
                         e->fnIdx = static_cast<int>(it - instances.begin());
-                        e->type = Type::makeFnPtr(fi->retType, fi->paramTypes);
+                        e->type = fnPtrTypeOf(fi);
                         break;
                     }
                 }
@@ -2221,27 +2250,42 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
             return checkCall(e, inst);
         }
     }
+    // 间接调用实参检查（函数指针签名可带 ...）
+    auto checkIndirectArgs = [&](const std::vector<Type*>& pts, bool variadic, const char* what) -> bool {
+        const size_t fixedN = pts.size();
+        const size_t n = e->args.size();
+        if (variadic ? (n < fixedN) : (n != fixedN)) {
+            Diag::error(e->loc, std::string("wrong number of arguments through function pointer") + what);
+            return false;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            Type* at = checkExpr(e->args[i].get(), inst);
+            if (i < fixedN) {
+                if (!checkAssignable(pts[i], at, e->loc)) {
+                    Diag::error(e->loc, "argument " + std::to_string(i) +
+                                        " type mismatch for function pointer" + what);
+                }
+            } else if (at && !at->isNumeric() && at->kind != TypeKind::Ptr &&
+                       at->kind != TypeKind::Bool && at->kind != TypeKind::Char) {
+                Diag::error(e->loc, "variadic argument " + std::to_string(i) + " must be scalar");
+            }
+        }
+        return true;
+    };
     // 任意表达式作为被调对象（函数指针数组元素 / 返回函数的调用等）：签名取表达式类型
     if (e->lhs) {
         Type* lt = checkExpr(e->lhs.get(), inst);
         if (lt && lt->isFnPtr()) {
-            if (e->args.size() != lt->fnParams.size()) {
-                Diag::error(e->loc, "wrong number of arguments through function pointer expression");
-                return Type::err();
-            }
-            for (size_t i = 0; i < e->args.size(); ++i) {
-                Type* at = checkExpr(e->args[i].get(), inst);
-                if (i < lt->fnParams.size() && !checkAssignable(lt->fnParams[i], at, e->loc)) {
-                    Diag::error(e->loc, "argument " + std::to_string(i) + " type mismatch for function pointer expression");
-                }
-            }
+            if (!checkIndirectArgs(lt->fnParams, lt->fnVariadic, " expression")) return Type::err();
             int ab2 = 0;
             for (Type* pt2 : lt->fnParams) ab2 += sizeOf(pt2);
+            if (lt->fnVariadic) ab2 += 8;
             e->resolved = new ResolvedCall;
             e->resolved->isIndirect = true;
             e->resolved->fnPtrSlot = -1;   // 目标由 lhs 表达式求值
             e->resolved->indRetBytes = sizeOf(lt->fnRet);
             e->resolved->indArgBytes = ab2;
+            e->resolved->indVariadic = lt->fnVariadic;
             e->resolved->indParamTypes = lt->fnParams;
             e->resolved->indRetType = lt->fnRet;
             return lt->fnRet ? lt->fnRet : Type::make(TypeKind::Void);
@@ -2251,21 +2295,13 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
         while (base && base->kind == ExprKind::Index) base = base->lhs.get();
         if (base && base->kind == ExprKind::VarRef) fv = findVar(inst, base->name);
         if (fv && fv->isFnPtr) {
-            if (e->args.size() != fv->fnParamTypes.size()) {
-                Diag::error(e->loc, "wrong number of arguments through function pointer array");
-                return Type::err();
-            }
-            for (size_t i = 0; i < e->args.size(); ++i) {
-                Type* at = checkExpr(e->args[i].get(), inst);
-                if (i < fv->fnParamTypes.size() && !checkAssignable(fv->fnParamTypes[i], at, e->loc)) {
-                    Diag::error(e->loc, "argument type mismatch for function pointer array");
-                }
-            }
+            if (!checkIndirectArgs(fv->fnParamTypes, fv->fnVariadic, " array")) return Type::err();
             e->resolved = new ResolvedCall;
             e->resolved->isIndirect = true;
             e->resolved->fnPtrSlot = -1;   // 目标由 lhs 表达式求值
             e->resolved->indRetBytes = fv->fnRetBytes;
             e->resolved->indArgBytes = fv->fnArgBytes;
+            e->resolved->indVariadic = fv->fnVariadic;
             e->resolved->indParamTypes = fv->fnParamTypes;
             e->resolved->indRetType = fv->fnRetType;
             return fv->fnRetType ? fv->fnRetType : Type::make(TypeKind::Void);
@@ -2277,16 +2313,8 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
     {
         VarSlot* fv = findVar(inst, name);
         if (fv && fv->isFnPtr) {
-            if (e->args.size() != fv->fnParamTypes.size()) {
-                Diag::error(e->loc, "wrong number of arguments through function pointer '" + name + "'");
-                return Type::err();
-            }
-            for (size_t i = 0; i < e->args.size(); ++i) {
-                Type* at = checkExpr(e->args[i].get(), inst);
-                if (i < fv->fnParamTypes.size() && !checkAssignable(fv->fnParamTypes[i], at, e->loc)) {
-                    Diag::error(e->loc, "argument " + std::to_string(i) + " type mismatch for function pointer '" + name + "'");
-                }
-            }
+            const std::string what = " '" + name + "'";
+            if (!checkIndirectArgs(fv->fnParamTypes, fv->fnVariadic, what.c_str())) return Type::err();
             e->resolved = new ResolvedCall;
             e->resolved->isIndirect = true;
             {
@@ -2298,6 +2326,7 @@ Type* Sema::checkCall(Expr* e, FuncInstance* inst) {
             }
             e->resolved->indRetBytes = fv->fnRetBytes;
             e->resolved->indArgBytes = fv->fnArgBytes;
+            e->resolved->indVariadic = fv->fnVariadic;
             e->resolved->indParamTypes = fv->fnParamTypes;
             e->resolved->indRetType = fv->fnRetType;
             return fv->fnRetType ? fv->fnRetType : Type::make(TypeKind::Void);

@@ -200,6 +200,7 @@ private:
     void emitCallExpr(Expr* e, FuncInstance* inst);
     void emitStaticCall(FuncInstance* callee, std::vector<ExprPtr>& args, FuncInstance* inst);
     void emitIndirectCall(Expr* e, FuncInstance* inst);
+    void emitIndirectVariadicCall(Expr* e, FuncInstance* inst);
     void emitVariadicCall(FuncInstance* callee, std::vector<ExprPtr>& args, FuncInstance* inst);
     void emitMethodCall(FuncInstance* callee, Expr* obj, std::vector<ExprPtr>& args, FuncInstance* inst);
     void emitObjectAddress(Expr* obj, FuncInstance* inst);

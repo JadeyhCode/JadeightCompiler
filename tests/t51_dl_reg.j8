@@ -1,0 +1,15 @@
+// t51: dl_reg/dl_call 运行期动态链接 —— 签名串指针与输出槽（VM 修复回归）
+void main() {
+    ptr h = dlopen("libc.so.6", 2);
+    if (h == 0) { print("dlopen-failed"); return; }
+    ptr f = dlsym(h, "abs");
+    if (f == 0) { print("dlsym-failed"); return; }
+    u32 id = dl_reg(f, "i32(i32)");
+    print(id != 4294967295);
+    print(dl_call(id, "i32(i32)", -42));
+    print(dl_call(id, "i32(i32)", 7));
+    ptr f2 = dlsym(h, "strlen");
+    if (f2 == 0) { print("dlsym-failed"); return; }
+    u32 id2 = dl_reg(f2, "u64(ptr)");
+    print(dl_call(id2, "u64(ptr)", "jadeight"));
+}

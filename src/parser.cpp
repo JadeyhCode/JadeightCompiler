@@ -150,10 +150,12 @@ bool Parser::parseDeclarator(std::string base, std::string& outName, std::string
     if (outIsFunc) *outIsFunc = false;
     int stars = 0;
     while (accept(Tok::Star)) ++stars;
-    // 指向函数指针类型的指针仍是同一个 8 字节代码地址类型
+    // @fnN 本身是"函数指针"类型；外层多出来的 * 是"指向函数指针的指针"（保留为 @fnN*、@fnN**）
+    // 注意 C 语义：int (*f)(int) 的 1 个 * 已在 @fn 里，所以 stars=2 → "@fn*"。
     const bool baseIsFn = base.size() > 3 && base.compare(0, 3, "@fn") == 0;
     std::string t = base;
-    if (!baseIsFn) for (int i = 0; i < stars; ++i) t += "*";
+    if (!baseIsFn) { for (int i = 0; i < stars; ++i) t += "*"; }
+    else { for (int i = 1; i < stars; ++i) t += "*"; }
 
     if (at(Tok::LParen) && (at(Tok::Star, 1) || at(Tok::LParen, 1))) {
         // 分组：先看括号后的后缀（作用于 base），再解析括号内的声明器

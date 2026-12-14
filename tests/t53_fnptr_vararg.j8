@@ -1,0 +1,30 @@
+// t53: 变参函数指针 u32 (*f)(u32, ...)（调用/赋值/参数/数组/全局/直接调用共存）
+static u32 sumn(u32 n, ...) {
+    u32 s = 0;
+    for (u32 i = 0; i < n; i = i + 1) { s = s + va_arg(i); }
+    return s;
+}
+static u32 muln(u32 n, ...) {
+    u32 p = 1;
+    for (u32 i = 0; i < n; i = i + 1) { p = p * va_arg(i); }
+    return p;
+}
+static u32 applyv(u32 (*f)(u32, ...), u32 n, u32 a, u32 b, u32 c) {
+    return f(n, a, b, c);
+}
+static u32 (*gv)(u32, ...) = sumn;
+void main() {
+    u32 (*vp)(u32, ...) = sumn;
+    print(vp(3, 10, 20, 30));
+    print(vp(0));
+    vp = muln;
+    print(vp(3, 2, 3, 4));
+    print(applyv(sumn, 2, 7, 8, 0));
+    u32 (*arr[2])(u32, ...);
+    arr[0] = sumn;
+    arr[1] = muln;
+    print(arr[0](2, 5, 6));
+    print(arr[1](2, 5, 6));
+    print(gv(4, 1, 2, 3, 4));
+    print(sumn(2, 5, 6));
+}

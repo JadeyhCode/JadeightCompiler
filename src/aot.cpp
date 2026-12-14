@@ -318,6 +318,7 @@ private:
     // 压栈：在 off 处按 td 存值
     void pushTyped(long absOff, uint8_t td, const std::string& v) {
         prov_.erase(sloc(absOff));
+        provArr_.erase(sloc(absOff));
         st(td, absOff, v);
     }
     std::string popTyped(long absOff, uint8_t td) { return ld(td, absOff); }
@@ -1106,6 +1107,8 @@ private:
                     if (v & sign) v |= ~mask;
                 }
                 fn_ << "  store i64 " << v << ", ptr " << reg(r) << ", align 1\n";
+                prov_.erase(rloc(r));
+                provArr_.erase(rloc(r));
                 return false;
             }
             case OP_MOV: {
@@ -1248,6 +1251,8 @@ private:
                 const std::string iv = tmp();
                 fn_ << "  " << iv << " = ptrtoint ptr " << ptr << " to i64\n";
                 st(TD_PTR, sb + static_cast<long>(off), iv);
+                prov_.erase(sloc(sb + static_cast<long>(off)));
+                provArr_.erase(sloc(sb + static_cast<long>(off)));
                 return false;
             }
             case OP_NEW_ARRAY: {
@@ -1259,6 +1264,8 @@ private:
                 const std::string iv = tmp();
                 fn_ << "  " << iv << " = ptrtoint ptr " << ptr << " to i64\n";
                 st(TD_PTR, sb + static_cast<long>(off), iv);
+                prov_.erase(sloc(sb + static_cast<long>(off)));
+                provArr_.erase(sloc(sb + static_cast<long>(off)));
                 return false;
             }
             case OP_DEL_HEAP: case OP_FREE_ARRAY: {

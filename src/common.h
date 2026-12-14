@@ -58,6 +58,7 @@ struct Type {
     std::shared_ptr<Type> fnRetShared;
     std::vector<Type*> fnParams;
     std::vector<std::shared_ptr<Type>> fnParamsShared;
+    bool fnVariadic = false;       // 函数指针：签名末尾带 ...（fnParams 只存固定形参）
 
     static Type* make(TypeKind k);
     static Type* makePtr(Type* pointee);

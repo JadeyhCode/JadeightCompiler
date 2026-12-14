@@ -75,6 +75,7 @@ std::string Type::str() const {
                     if (i2) r += ",";
                     r += fnParams[i2] ? fnParams[i2]->str() : "?";
                 }
+                if (fnVariadic) r += fnParams.empty() ? "..." : ",...";
                 r += ")->";
                 r += fnRet->str();
                 return r;
@@ -101,7 +102,19 @@ std::string Type::str() const {
 bool Type::equals(const Type* o) const {
     if (!o) return false;
     if (kind != o->kind) return false;
-    if (kind == TypeKind::Ptr) return pointee->equals(o->pointee);
+    if (kind == TypeKind::Ptr) {
+        // 函数指针带签名：签名或可变参数标志不同即不同类型
+        if (fnRet || o->fnRet) {
+            if (!fnRet || !o->fnRet) return false;
+            if (fnVariadic != o->fnVariadic) return false;
+            if (!fnRet->equals(o->fnRet)) return false;
+            if (fnParams.size() != o->fnParams.size()) return false;
+            for (size_t i = 0; i < fnParams.size(); ++i)
+                if (!fnParams[i]->equals(o->fnParams[i])) return false;
+            return true;
+        }
+        return pointee->equals(o->pointee);
+    }
     if (kind == TypeKind::FnPtr) {
         if (fnParams.size() != o->fnParams.size()) return false;
         for (size_t i = 0; i < fnParams.size(); ++i)
