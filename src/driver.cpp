@@ -1054,7 +1054,7 @@ int main(int argc, char* argv[]) {
     const std::string bcOut = output.empty() ? (stem + (bundleOut ? ".j8x" : ".bc")) : output;
 
     if (wantAot) {
-                std::cerr << "j8c: 注意：--aot 仍属实验特性（CALL_IND / 原子 / 异常暂不支持，"
+                std::cerr << "j8c: 注意：--aot 仍属实验特性（跨平台链接依赖目标工具链；"
                      "见 docs/04 的 AOT 一节）；提交可执行文件前请用 j8run 对照验证。\n";
         jadeight::ModuleImage img;
         img.entryFunc = cg.entryFuncIndex;
