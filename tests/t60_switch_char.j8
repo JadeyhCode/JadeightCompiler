@@ -1,0 +1,13 @@
+// t60: switch 的 char 常量 case 与 default
+i32 classify(u8 c) {
+    switch (c) {
+        case 'a': return 1;
+        case 'b': return 2;
+        default: return 9;
+    }
+}
+void main() {
+    print(classify('a'));
+    print(classify('b'));
+    print(classify('z'));
+}

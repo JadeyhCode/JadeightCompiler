@@ -1019,6 +1019,7 @@ StmtPtr Parser::parseSwitch() {
             bool negCase = false;
             if (at(Tok::Minus)) { next(); negCase = true; }
             if (at(Tok::Int)) cv = static_cast<long long>(next().intVal);
+            else if (at(Tok::Char)) cv = static_cast<long long>(next().intVal);
             else if (at(Tok::Ident) && enumConsts_.count(peek().text)) cv = enumConsts_[next().text];
             else { Diag::error(peek().loc, "expected case value"); ok_ = false; return nullptr; }
             if (negCase) cv = -cv;

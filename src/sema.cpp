@@ -1392,6 +1392,12 @@ bool Sema::assignable(Type* dst, Type* src, const SourceLoc& loc) {
     }
     if (dst->kind == TypeKind::Ptr && src->kind == TypeKind::Ent) return true; // ent -> void*
     if (dst->kind == TypeKind::Ptr && src->kind == TypeKind::U32) return true;  // 整数（0/地址）→ 指针
+    // J8 的结构体以地址表示；C# 生成的“结构体临时值作结构体指针参数”与
+    // `return this`（结构体方法返回结构体）在语义上等价于取地址/解引用。
+    if (dst->kind == TypeKind::Ptr && dst->pointee && dst->pointee->kind == TypeKind::Struct &&
+        src->kind == TypeKind::Struct && dst->pointee->name == src->name) return true;
+    if (dst->kind == TypeKind::Struct && src->kind == TypeKind::Ptr && src->pointee &&
+        src->pointee->kind == TypeKind::Struct && dst->name == src->pointee->name) return true;
     // ent 视为 u32
     if (dst->kind == TypeKind::Ent && src->kind == TypeKind::U32) return true;
     if (dst->kind == TypeKind::U32 && src->kind == TypeKind::Ent) return true;
