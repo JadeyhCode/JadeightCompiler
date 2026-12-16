@@ -552,6 +552,7 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
 
     planStatics();          // 静态区规划必须独立于 DCE（含 FUNC_ADDR 的程序会跳过剪枝）
     layoutFnTable();        // 函数名表空间必须在 measure 前确定
+    planStructRetTemps();   // 为结构体返回值调用点分配调用者帧内稳定缓冲区
     measureAll();
     pruneUnreachable();
     if (getenv("J8_DEBUG_LABELS")) {

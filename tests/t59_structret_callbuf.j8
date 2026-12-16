@@ -1,0 +1,33 @@
+// t59: 结构体返回值调用点的稳定缓冲区（含结构体参数赋值与 8 字节局部变量）
+struct Color { f64 r; f64 g; f64 b; f64 a; };
+struct H { u32 t; struct Color color; };
+
+struct Color mk(f64 r, f64 b) {
+    struct Color c;
+    c.r = r;
+    c.g = 0.0;
+    c.b = b;
+    c.a = 1.0;
+    return c;
+}
+
+void f(struct H* h, struct Color c) {
+    i64 x = 0;
+    h->color = c;
+}
+
+struct Color mk2(f64 r, f64 b) {
+    i64 x = 0;
+    return mk(r, b);
+}
+
+void main() {
+    struct H h;
+    f(&h, mk(1.0, 0.5));
+    print((i32)(h.color.r * 100.0 + h.color.b * 10.0));
+    struct H h2;
+    f(&h2, mk2(2.0, 0.25));
+    print((i32)(h2.color.r * 100.0 + h2.color.b * 10.0));
+    i64 guard = 7;
+    print(guard);
+}

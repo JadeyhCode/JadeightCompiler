@@ -181,6 +181,10 @@ private:
     void loadPtr(int reg, int width, int slot);
     void storePtr(int reg, int width, int slot);
     int tempOffset(FuncInstance* inst, int k);
+    void planStructRetTemps();
+    int structRetBuf(FuncInstance* inst, Expr* e);
+    bool needsStructRetCopy(Expr* e);
+    void emitStructRetCopy(Expr* e, FuncInstance* inst);
     std::string newLabel(const std::string& prefix);
     int labelCount_ = 0;
 

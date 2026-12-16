@@ -66,6 +66,97 @@ static Type* commonArithType(Type* a, Type* b) {
 
 int CodeGen::tempOffset(FuncInstance* inst, int k) { return inst->tempBase + 8 * k; }
 
+bool CodeGen::needsStructRetCopy(Expr* e) {
+    if (!e || !e->type || !e->type->isStruct()) return false;
+    if (e->kind != ExprKind::Call && e->kind != ExprKind::MethodCall &&
+        e->kind != ExprKind::GenericCall) return false;
+    if (!e->resolved) return false;
+    if (e->kind == ExprKind::GenericCall) {
+        const std::string& n = e->tmplName;
+        if (n == "get" || n == "has" || n == "add" || n == "remove" ||
+            n == "run" || n == "spawn" || n == "despawn" || n == "alive" ||
+            n == "entity_count") return false;
+    }
+    return true;
+}
+
+int CodeGen::structRetBuf(FuncInstance* inst, Expr* e) {
+    auto it = inst->structRetBufs.find(e);
+    return it == inst->structRetBufs.end() ? -1 : it->second;
+}
+
+void CodeGen::planStructRetTemps() {
+    for (auto* inst : sema_->instances) {
+        if (!inst) continue;
+        inst->structRetBase = inst->tempBase + 48;
+        inst->structRetBytes = 0;
+        inst->structRetBufs.clear();
+        inst->structRetPlanned = false;
+        auto add = [&](Expr* e) {
+            if (!needsStructRetCopy(e)) return;
+            const int sz = sema_->sizeOf(e->type);
+            if (sz <= 0) return;
+            if (!inst->structRetPlanned) {
+                inst->structRetPlanned = true;
+                inst->structRetBytes = 0;
+            }
+            const int off = inst->structRetBase + inst->structRetBytes;
+            inst->structRetBufs[e] = off;
+            inst->structRetBytes += (sz + 7) & ~7;
+        };
+        std::function<void(Expr*)> we;
+        std::function<void(Stmt*)> ws;
+        we = [&](Expr* e) {
+            if (!e) return;
+            if (e->kind == ExprKind::Call || e->kind == ExprKind::MethodCall ||
+                e->kind == ExprKind::GenericCall) add(e);
+            we(e->lhs.get()); we(e->rhs.get()); we(e->cond.get());
+            we(e->thenExpr.get()); we(e->elseExpr.get());
+            for (auto& a : e->args) we(a.get());
+            we(e->lambdaExpr.get());
+            if (e->lambdaBody) ws(e->lambdaBody.get());
+        };
+        ws = [&](Stmt* s) {
+            if (!s) return;
+            we(s->cond.get()); we(s->init.get()); we(s->step.get()); we(s->expr.get());
+            if (s->varDecl) {
+                we(s->varDecl->init.get());
+                for (auto& f : s->varDecl->fieldInits) we(f.get());
+            }
+            if (s->forVar) {
+                we(s->forVar->init.get());
+                for (auto& f : s->forVar->fieldInits) we(f.get());
+            }
+            for (auto& b : s->body) ws(b.get());
+            ws(s->single.get());
+            for (auto& c : s->cases) ws(c.body.get());
+            ws(s->defaultBody.get());
+            ws(s->catchBody.get());
+        };
+        ws(inst->compileBody);
+        if (inst->structRetPlanned) {
+            inst->localBytes = (inst->structRetBase - (inst->retBytes + inst->paramBytes)) +
+                               inst->structRetBytes;
+        }
+    }
+}
+
+void CodeGen::emitStructRetCopy(Expr* e, FuncInstance* inst) {
+    const int off = structRetBuf(inst, e);
+    if (off < 0) return;
+    const int sz = sema_->sizeOf(e->type);
+    if (sz <= 0) return;
+    // 调用前已压入缓冲区地址，调用后栈为 [bufAddr][srcPtr]
+    popReg(0, 8);
+    popReg(1, 8);
+    storeSlot(0, 8, tempOffset(inst, 0));
+    storeSlot(1, 8, tempOffset(inst, 1));
+    ins(OP_MEMCPY, "1 " + std::to_string(tempOffset(inst, 1)) +
+                   " 1 " + std::to_string(tempOffset(inst, 0)) +
+                   " " + std::to_string(sz));
+    pushReg(1, 8);   // 返回指向调用者帧内稳定副本的指针
+}
+
 void CodeGen::collectLabels(Stmt* s, FuncInstance* inst) {
     if (!s) return;
     if (s->kind == StmtKind::Label) {
@@ -371,10 +462,18 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
             if (fieldArraySize(e) == 0) loadThroughAddress(t, inst);   // 数组字段：地址即值
             break;
         }
-        case ExprKind::Call:
+        case ExprKind::Call: {
+            const bool src = needsStructRetCopy(e);
+            const int boff = src ? structRetBuf(inst, e) : -1;
+            if (boff >= 0) { ins(OP_LEA, "0, " + std::to_string(boff)); em_.pushD(8); }
             emitCallExpr(e, inst);
+            if (src && boff >= 0) emitStructRetCopy(e, inst);
             break;
+        }
         case ExprKind::MethodCall: {
+            const bool src = needsStructRetCopy(e);
+            const int boff = src ? structRetBuf(inst, e) : -1;
+            if (boff >= 0) { ins(OP_LEA, "0, " + std::to_string(boff)); em_.pushD(8); }
             if (e->resolved && e->resolved->isDynamicDispatch) {
                 emitDynamicCall(e, inst);
             } else if (e->resolved && e->resolved->callee) {
@@ -382,9 +481,13 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
             } else {
                 pushConst(8, 0);
             }
+            if (src && boff >= 0) emitStructRetCopy(e, inst);
             break;
         }
         case ExprKind::GenericCall: {
+            const bool src = needsStructRetCopy(e);
+            const int boff = src ? structRetBuf(inst, e) : -1;
+            if (boff >= 0) { ins(OP_LEA, "0, " + std::to_string(boff)); em_.pushD(8); }
             const std::string& name = e->tmplName;
             if (name == "get" || name == "has" || name == "add" || name == "remove" ||
                 name == "run" || name == "spawn" || name == "despawn" || name == "alive" ||
@@ -395,6 +498,7 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
             } else {
                 pushConst(8, 0);
             }
+            if (src && boff >= 0) emitStructRetCopy(e, inst);
             break;
         }
         case ExprKind::Cast: {

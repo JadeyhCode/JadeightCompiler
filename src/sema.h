@@ -50,6 +50,10 @@ struct FuncInstance {
     int localBytes = 0;
     int userLocalBytes = 0;                      // 不含 48 字节 temp 区
     int tempBase = 0;                            // temp 槽起始（相对帧基址）
+    std::map<Expr*, int> structRetBufs;          // 结构体返回值调用点 → 帧内稳定缓冲区
+    int structRetBase = 0;
+    int structRetBytes = 0;
+    bool structRetPlanned = false;
     int retBytes = 0;
     int maxExprDepth = 0;                        // 表达式最大栈深（字节），codegen 填
     int codeOffset = -1;                         // 字节码入口偏移，codegen 填
