@@ -2204,13 +2204,13 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
             Type* target = resolveType(e->name, &inst->typeEnv);
             Type* st = checkExpr(e->lhs.get(), inst);
             bool ok = false;
-            if (target->isNumeric() && st->isNumeric()) ok = true;
+            if (isArithNumericType(target) && isArithNumericType(st)) ok = true;
             else if (target->kind == TypeKind::Ptr && st->kind == TypeKind::Ptr) ok = true;
             else if (target->kind == TypeKind::Ptr && st->kind == TypeKind::U64) ok = true;
             else if (target->kind == TypeKind::U64 && st->kind == TypeKind::Ptr) ok = true;
             // C 允许任意整数 ↔ 指针的显式转换（如 (Node*)0、(u64)p）
-            else if (target->kind == TypeKind::Ptr && st->isInt()) ok = true;
-            else if (target->isInt() && st->kind == TypeKind::Ptr) ok = true;
+            else if (target->kind == TypeKind::Ptr && (st->isInt() || st->kind == TypeKind::Char || st->kind == TypeKind::Bool)) ok = true;
+            else if ((target->isInt() || target->kind == TypeKind::Char || target->kind == TypeKind::Bool) && st->kind == TypeKind::Ptr) ok = true;
             else if (target->kind == TypeKind::Ptr && st->kind == TypeKind::Ent) ok = true;
             else if (target->kind == TypeKind::Bool && st->isNumeric()) ok = true;
             else if (target->kind == TypeKind::Ent && st->kind == TypeKind::U32) ok = true;
