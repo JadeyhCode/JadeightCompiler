@@ -1,0 +1,12 @@
+// t61: bool/char 字段规范化为 u8 时，与 !/比较结果的 Bool 在 ternary 中兼容
+typedef struct S { bool f; } S;
+void p(bool b) { if (b) print("T"); else print("F"); }
+bool inv(bool a) { return a ? (!a) : a; }
+void main() {
+    p(inv(true));
+    p(inv(false));
+    S s;
+    s.f = true;
+    s.f = s.f ? (!s.f) : s.f;
+    p(s.f);
+}

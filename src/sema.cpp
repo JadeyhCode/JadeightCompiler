@@ -2034,6 +2034,11 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
                 bool ok; e->type = promoteBinary(at, bt, e->loc, ok);
             } else if (at->equals(bt)) {
                 e->type = at;
+            } else if ((at->kind == TypeKind::Bool || at->kind == TypeKind::U8 || at->kind == TypeKind::Char) &&
+                       (bt->kind == TypeKind::Bool || bt->kind == TypeKind::U8 || bt->kind == TypeKind::Char)) {
+                // bool/char 在字段/参数上被规范化为 u8；!x、比较结果是 Bool。C# 中
+                // 它们同属一个布尔/字节类别，ternary 不应因内部 TypeKind 不同而拒绝。
+                e->type = Type::make(TypeKind::U8);
             } else {
                 Diag::error(e->loc, "ternary branches have incompatible types");
                 e->type = Type::err();
