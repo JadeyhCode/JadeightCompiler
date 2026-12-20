@@ -398,27 +398,17 @@ void CodeGen::computeStackSizes() {
         spCost[i] = inst->retBytes + inst->paramBytes + (inst->isMain ? 0 : 8) +
                     inst->localBytes + inst->maxExprDepth;
     }
-    // 边：inst 内 resolved 调用 + witness 入口（保守：所有函数都可能触发任意 witness）
+    // 边：inst 内 resolved 调用（caller -> callee）。
+    // 动态派发（协议 witness）不再给每个函数连到所有 witness 入口：旧实现
+    // 44552 函数 × 数万入口 = 稠密边表，内存冲到 6GB 且 DFS 必然判递归。
+    // 只要存在动态派发，就保守地按递归处理（用默认 1MB 栈）并跳过 DFS。
+    bool hasDynDispatch = false;
     std::vector<std::vector<int>> edges(sema_->instances.size());
-    std::function<void(Expr*)> scanE = [&](Expr* e) {
-        if (!e) return;
-        if (e->resolved && e->resolved->callee) {
-            auto it = instanceIndexCache_.find(e->resolved->callee);
-            if (it != instanceIndexCache_.end()) {
-                int ci = it->second;
-                edges[ci].push_back(0); // 占位（下面处理方向）
-            }
-        }
-        scanE(e->lhs.get()); scanE(e->rhs.get()); scanE(e->cond.get());
-        scanE(e->thenExpr.get()); scanE(e->elseExpr.get());
-        for (auto& a : e->args) scanE(a.get());
-    };
-    // 重建方向正确的边（caller -> callee）
-    edges.assign(sema_->instances.size(), {});
     for (size_t i = 0; i < sema_->instances.size(); ++i) {
         FuncInstance* inst = sema_->instances[i];
         std::function<void(Expr*)> walk = [&](Expr* e) {
             if (!e) return;
+            if (e->resolved && e->resolved->isDynamicDispatch) hasDynDispatch = true;
             if (e->resolved && e->resolved->callee) {
                 auto it = instanceIndexCache_.find(e->resolved->callee);
                 if (it != instanceIndexCache_.end()) {
@@ -440,18 +430,9 @@ void CodeGen::computeStackSizes() {
             };
             walkS(inst->compileBody);
         }
-        // 保守：每个函数都可能触发所有 witness 派发
-        for (auto& w : sema_->witnesses) {
-            for (auto* fi : w.methodEntries) {
-                auto it = instanceIndexCache_.find(fi);
-                if (it != instanceIndexCache_.end()) {
-                    edges[i].push_back(it->second);
-                }
-            }
-        }
     }
 
-    bool recursion = false;
+    bool recursion = hasDynDispatch;
     int64_t maxSp = 0;
     int maxDepth = 0;
     std::vector<bool> visited(sema_->instances.size(), false);
@@ -474,10 +455,12 @@ void CodeGen::computeStackSizes() {
         for (int c : edges[i]) dfs(c, acc, depth + 1);
         inStack[i] = false;
     };
-    if (mainIndex_ >= 0) dfs(mainIndex_, 0, 0);
-    // 也检查未被 main 触达的实例链（如 helper）
-    for (size_t i = 0; i < sema_->instances.size(); ++i) {
-        if (!visited[i]) dfs(static_cast<int>(i), 0, 0);
+    if (!recursion) {
+        if (mainIndex_ >= 0) dfs(mainIndex_, 0, 0);
+        // 也检查未被 main 触达的实例链（如 helper）
+        for (size_t i = 0; i < sema_->instances.size(); ++i) {
+            if (!visited[i]) dfs(static_cast<int>(i), 0, 0);
+        }
     }
 
     if (recursion) {
