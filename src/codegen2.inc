@@ -620,8 +620,14 @@ void CodeGen::emitAddress(Expr* e, FuncInstance* inst) {
                 }
                 break;
             }
-            // 指针左值：值即地址；结构体左值：取地址
+            // 指针左值：值即地址；结构体左值：取地址。
+            // 结构体返回值调用（makeOuter().inner）：调用后已把结构体副本
+            // 放在调用者帧内并压入其地址，必须直接取该地址；若走 emitAddress
+            // 默认分支会压 0，再加字段偏移后把 `0+off` 当结构体地址传参（段错误）。
             if (e->lhs->type && e->lhs->type->kind == TypeKind::Ptr) {
+                emitExpr(e->lhs.get(), inst);
+            } else if (e->lhs->kind == ExprKind::Call || e->lhs->kind == ExprKind::MethodCall ||
+                       e->lhs->kind == ExprKind::GenericCall) {
                 emitExpr(e->lhs.get(), inst);
             } else {
                 emitAddress(e->lhs.get(), inst);
