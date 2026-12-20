@@ -2,6 +2,7 @@
 #pragma once
 
 #include <map>
+#include <unordered_map>
 #include <set>
 #include <string>
 #include <vector>
@@ -215,6 +216,10 @@ private:
     void callHelper(const std::string& name, int argWidth, FuncInstance* inst);
     FuncInstance* helper(const std::string& name);
     int instanceIndex(FuncInstance* fi);
+    // 实例指针 → 下标缓存。全量工程有上万函数、上百万次调用点，
+    // 每次 std::find 线性扫描会让代码生成变成 O(调用数 × 函数数)（实测 >25 分钟）。
+    std::unordered_map<FuncInstance*, int> instanceIndexCache_;
+    void rebuildInstanceIndexCache();
     void branchOnFlag(const std::string& lTrue, const std::string& lFalse);
     void jumpTo(const std::string& target);
 

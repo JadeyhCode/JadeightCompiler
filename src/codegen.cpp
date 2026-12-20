@@ -213,6 +213,7 @@ void CodeGen::pruneUnreachable() {
         if (sema_->instances[i]->isMain) { mainIndex_ = static_cast<int>(i); break; }
     planStatics();
     layoutFnTable();   // 静态区重排后函数名表空间也要重算（否则 measure/emit 尺寸不一致）
+    rebuildInstanceIndexCache();
     measureAll();   // 重新计数（大小/标签按新集合）
 }
 
@@ -402,9 +403,9 @@ void CodeGen::computeStackSizes() {
     std::function<void(Expr*)> scanE = [&](Expr* e) {
         if (!e) return;
         if (e->resolved && e->resolved->callee) {
-            auto it = std::find(sema_->instances.begin(), sema_->instances.end(), e->resolved->callee);
-            if (it != sema_->instances.end()) {
-                int ci = static_cast<int>(it - sema_->instances.begin());
+            auto it = instanceIndexCache_.find(e->resolved->callee);
+            if (it != instanceIndexCache_.end()) {
+                int ci = it->second;
                 edges[ci].push_back(0); // 占位（下面处理方向）
             }
         }
@@ -419,9 +420,9 @@ void CodeGen::computeStackSizes() {
         std::function<void(Expr*)> walk = [&](Expr* e) {
             if (!e) return;
             if (e->resolved && e->resolved->callee) {
-                auto it = std::find(sema_->instances.begin(), sema_->instances.end(), e->resolved->callee);
-                if (it != sema_->instances.end()) {
-                    edges[i].push_back(static_cast<int>(it - sema_->instances.begin()));
+                auto it = instanceIndexCache_.find(e->resolved->callee);
+                if (it != instanceIndexCache_.end()) {
+                    edges[i].push_back(it->second);
                 }
             }
             walk(e->lhs.get()); walk(e->rhs.get()); walk(e->cond.get());
@@ -442,9 +443,9 @@ void CodeGen::computeStackSizes() {
         // 保守：每个函数都可能触发所有 witness 派发
         for (auto& w : sema_->witnesses) {
             for (auto* fi : w.methodEntries) {
-                auto it = std::find(sema_->instances.begin(), sema_->instances.end(), fi);
-                if (it != sema_->instances.end()) {
-                    edges[i].push_back(static_cast<int>(it - sema_->instances.begin()));
+                auto it = instanceIndexCache_.find(fi);
+                if (it != instanceIndexCache_.end()) {
+                    edges[i].push_back(it->second);
                 }
             }
         }
@@ -455,8 +456,16 @@ void CodeGen::computeStackSizes() {
     int maxDepth = 0;
     std::vector<bool> visited(sema_->instances.size(), false);
     std::vector<bool> inStack(sema_->instances.size(), false);
+    // 每个函数都连到所有 witness 入口，调用图是稠密 DAG：不记忆化时 DFS 会把
+    // 每条路径重走一遍，路径数指数爆炸（全量工程卡死 25+ 分钟）。
+    // 记录已用过的最大累计栈，只有更大的 acc 才继续展开。
+    std::vector<int64_t> bestAcc(sema_->instances.size(), -1);
+    std::vector<int> bestDepth(sema_->instances.size(), -1);
     std::function<void(int, int64_t, int)> dfs = [&](int i, int64_t acc, int depth) {
         if (inStack[i]) { recursion = true; return; }
+        if (bestAcc[i] >= acc && bestDepth[i] >= depth) return;
+        if (acc > bestAcc[i]) bestAcc[i] = acc;
+        if (depth > bestDepth[i]) bestDepth[i] = depth;
         visited[i] = true;
         inStack[i] = true;
         acc += spCost[i];
@@ -505,8 +514,8 @@ void CodeGen::emitDataSection(std::string& asmText) {
     for (auto& w : sema_->witnesses) {
         em_.comment("witness " + w.proto + "::" + w.type);
         for (auto* fi : w.methodEntries) {
-            auto it = std::find(sema_->instances.begin(), sema_->instances.end(), fi);
-            int off = (it != sema_->instances.end()) ? codeOff_[it - sema_->instances.begin()] : 0;
+            auto it = instanceIndexCache_.find(fi);
+            int off = (it != instanceIndexCache_.end()) ? codeOff_[it->second] : 0;
             em_.dataByte(static_cast<uint8_t>(off & 0xFF));
             em_.dataByte(static_cast<uint8_t>((off >> 8) & 0xFF));
             em_.dataByte(static_cast<uint8_t>((off >> 16) & 0xFF));
@@ -553,8 +562,11 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
     planStatics();          // 静态区规划必须独立于 DCE（含 FUNC_ADDR 的程序会跳过剪枝）
     layoutFnTable();        // 函数名表空间必须在 measure 前确定
     planStructRetTemps();   // 为结构体返回值调用点分配调用者帧内稳定缓冲区
+    rebuildInstanceIndexCache();
     measureAll();
+    if (getenv("J8C_PROFILE")) fprintf(stderr, "[cg] measureAll done\n");
     pruneUnreachable();
+    if (getenv("J8C_PROFILE")) fprintf(stderr, "[cg] prune done\n");
     if (getenv("J8_DEBUG_LABELS")) {
         for (size_t i = 0; i < labelPos_.size(); ++i) {
             fprintf(stderr, "[labels %zu] %zu entries, first=%s->%d\n", i, labelPos_[i].size(),
@@ -565,7 +577,9 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
     layoutData();
     assignOffsets();
     fillFnTable();
+    if (getenv("J8C_PROFILE")) fprintf(stderr, "[cg] fillFnTable done\n");
     computeStackSizes();
+    if (getenv("J8C_PROFILE")) fprintf(stderr, "[cg] stackSizes done\n");
 
     // emit 阶段（标签计数器重置，保证与 measure 趟的名字一致）
     labelCount_ = 0;
@@ -574,7 +588,9 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
     asmText.clear();
     // ISA v3：每个函数用 .FUNC 划出来（汇编器据此产出函数目录），
     // .ENTRY 用绝对偏移，汇编器会换算成入口函数下标。
-    asmText += ".ENTRY " + std::to_string(codeOff_[mainIndex_]) + "\n";
+    // .ENTRY 必须用函数名：汇编器把「小于函数总数的数字」当函数下标，
+    // 而 main 的字节偏移（5749）远小于函数总数（3.6 万），会被误当第 5749 个函数。
+    asmText += ".ENTRY " + sema_->instances[static_cast<size_t>(mainIndex_)]->key + "\n";
     for (size_t i = 0; i < sema_->instances.size(); ++i) {
         FuncInstance* fi2 = sema_->instances[i];
         asmText += ".FUNC " + fi2->key + " " + std::to_string(fi2->paramBytes) + " " +
@@ -596,6 +612,7 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
             if (mism) fprintf(stderr, "  inst=%zu: %d mismatches\n", i, mism);
         }
     }
+    if (getenv("J8C_PROFILE")) fprintf(stderr, "[cg] emit functions done\n");
     // 数据段单独划一个"函数"，免得落进最后一个代码函数里（永不调用）
     asmText += ".FUNC __data 0 0\n";
     emitDataSection(asmText);
@@ -638,6 +655,10 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
         return false;
     }
     // 入口函数下标：entry 落在哪个函数的区间里
+    if (getenv("J8C_PROFILE") && mainIndex_ >= 0 && static_cast<size_t>(mainIndex_) < moduleFuncs.size()) {
+        fprintf(stderr, "[cg] entry en=%u codeOff=%d funcOff=%u mainIdx=%d nFuncs=%zu\n",
+                (unsigned)en, codeOff_[mainIndex_], moduleFuncs[mainIndex_].offset, mainIndex_, moduleFuncs.size());
+    }
     entryFuncIndex = 0;
     for (size_t i = 0; i < moduleFuncs.size(); ++i)
         if (en >= moduleFuncs[i].offset && en < moduleFuncs[i].offset + moduleFuncs[i].size) { entryFuncIndex = static_cast<uint32_t>(i); break; }

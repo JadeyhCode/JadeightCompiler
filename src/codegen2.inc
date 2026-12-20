@@ -1060,13 +1060,26 @@ void CodeGen::emitIncDec(Expr* e, FuncInstance* inst) {
 
 // ---------------- 调用 ----------------
 int CodeGen::instanceIndex(FuncInstance* fi) {
-    auto it = std::find(sema_->instances.begin(), sema_->instances.end(), fi);
-    if (it == sema_->instances.end()) return -1;
-    const int idx = static_cast<int>(it - sema_->instances.begin());
+    int idx = -1;
+    auto cit = instanceIndexCache_.find(fi);
+    if (cit != instanceIndexCache_.end()) {
+        idx = cit->second;
+    } else {
+        auto it = std::find(sema_->instances.begin(), sema_->instances.end(), fi);
+        if (it == sema_->instances.end()) return -1;
+        idx = static_cast<int>(it - sema_->instances.begin());
+        instanceIndexCache_[fi] = idx;
+    }
     // 计数遍：记录调用边（instanceIndex 的所有用途都是「要引用这个函数」，多记只会更保守）
     if (counting_ && curFuncIdx_ >= 0 && static_cast<size_t>(curFuncIdx_) < callEdges_.size())
         callEdges_[static_cast<size_t>(curFuncIdx_)].insert(idx);
     return idx;
+}
+
+void CodeGen::rebuildInstanceIndexCache() {
+    instanceIndexCache_.clear();
+    for (size_t i = 0; i < sema_->instances.size(); ++i)
+        instanceIndexCache_[sema_->instances[i]] = static_cast<int>(i);
 }
 
 void CodeGen::callHelper(const std::string& name, int argWidth, FuncInstance* inst) {
