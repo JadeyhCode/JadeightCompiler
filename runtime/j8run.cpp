@@ -304,6 +304,8 @@ static BundleResolve resolveBundleLibs(const jadeight::BundleImage& b) {
 extern bool gTracePc;   // VM 的 PC 追踪开关（J8_TRACE_PC=1）
 int main(int argc, char* argv[]) {
     gTracePc = std::getenv("J8_TRACE_PC") != nullptr;
+    extern bool gTraceRing;
+    gTraceRing = std::getenv("J8_TRACE_RING") != nullptr;
     string bcPath, manifestPath;
     vector<string> libs = { "", "libc.so.6" };
     int threads = 0;     // 0/1 = 单线程
