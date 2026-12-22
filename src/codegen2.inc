@@ -849,6 +849,12 @@ void CodeGen::coerceOnStack(Type* from, Type* to, FuncInstance* inst) {
             if (ff && !tf) {
                 if (wt == 4) {
                     insCvt(TD_F64, to->isSigned() ? TD_I32 : TD_U32);
+                } else if (wt < 4) {
+                    // f64 -> 窄整型(u8/i8/u16/i16)：先转 32 位再截断。
+                    // 旧代码走 8 字节 helper，压 8 字节但赋值只 pop wt 字节，
+                    // 造成栈错位（局部变量读到 0、结构体字段写入野指针）。
+                    insCvt(TD_F64, to->isSigned() ? TD_I32 : TD_U32);
+                    coerceOnStack(Type::make(to->isSigned() ? TypeKind::I32 : TypeKind::U32), to, inst);
                 } else {
                     callHelper(to->isSigned() ? "__i64_from_f64" : "__u64_from_f64", 8, inst);
                 }
