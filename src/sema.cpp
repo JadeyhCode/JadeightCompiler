@@ -1945,6 +1945,21 @@ Type* Sema::checkExpr(Expr* e, FuncInstance* inst) {
         case ExprKind::Binary: {
             Type* lt = checkExpr(e->lhs.get(), inst);
             Type* rt = checkExpr(e->rhs.get(), inst);
+            // 有符号数与小的无符号字面量做算术/比较时，按 C 的整型常量语义
+            // （字面量默认为 int）把字面量降到有符号。否则 `i32 n; n - 1` 会
+            // 按无符号减法求值，n=0 时得到 0xFFFFFFFF，循环条件全部失真。
+            {
+                auto litAsSigned = [&](Type* other, Expr* lit) -> bool {
+                    if (!lit || lit->kind != ExprKind::IntLit || lit->name == "neg") return false;
+                    if (!other || !other->isSigned()) return false;
+                    if (!lit->type || lit->type->kind != TypeKind::U32) return false;
+                    if (lit->intVal > 0x7FFFFFFFULL) return false;
+                    lit->type = Type::make(TypeKind::I32);
+                    return true;
+                };
+                if (litAsSigned(lt, e->rhs.get())) rt = e->rhs->type;
+                if (litAsSigned(rt, e->lhs.get())) lt = e->lhs->type;
+            }
             switch (e->binOp) {
                 case BinaryOp::Comma:
                     e->type = rt;   // 逗号：类型取右操作数
