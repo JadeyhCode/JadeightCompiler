@@ -306,6 +306,8 @@ int main(int argc, char* argv[]) {
     gTracePc = std::getenv("J8_TRACE_PC") != nullptr;
     extern bool gTraceRing;
     gTraceRing = std::getenv("J8_TRACE_RING") != nullptr;
+    extern bool gBadPc;
+    gBadPc = std::getenv("J8_BAD_PC") != nullptr;
     string bcPath, manifestPath;
     vector<string> libs = { "", "libc.so.6" };
     int threads = 0;     // 0/1 = 单线程
