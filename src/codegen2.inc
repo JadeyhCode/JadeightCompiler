@@ -1826,6 +1826,7 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
         ins(OP_STACK_MOVE, "16", "frame base");
         em_.popD(16);
         ins(OP_CALL, std::to_string(instanceIndex(h)) + ", 0, 0", "call helper __pfp");
+        ins(OP_SCOPE_POP);   // 漏掉会让 scopeDepth 永久 +1，SCOPE_BASE 漂移到当前 sp，后续局部变量/参数全错位
         return;
     }
     if (name == "__pwdec") {
@@ -1844,6 +1845,7 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
         ins(OP_STACK_MOVE, "16", "frame base");
         em_.popD(16);
         ins(OP_CALL, std::to_string(instanceIndex(h)) + ", 0, 0", "call helper __pwdec");
+        ins(OP_SCOPE_POP);
         return;
     }
     if (name == "__poct") {
