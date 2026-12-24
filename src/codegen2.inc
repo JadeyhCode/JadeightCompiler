@@ -1702,6 +1702,8 @@ void CodeGen::emitExternCall(Expr* e, FuncInstance* inst) {
             emitExpr(e->args[i].get(), inst);
             coerceOnStack(e->args[i]->type, argTypes[i], inst);
         }
+        // >8 实参窗口：[ret][args...]（baseOff 是 ret 区，argsOff = baseOff + retBytes）。
+        // EXTERN_CALL 的第二个操作数是「实参区」基址，必须传 argsOff；retOff 才是 baseOff。
         ins(OP_EXTERN_CALL, std::to_string(idx) + " " + std::to_string(argsOff) + " " + std::to_string(baseOff));
         if (retBytes > 0) loadSlot(0, retBytes, baseOff);
         ins(OP_STACK_MOVE, std::to_string(argBytesAll2 + retBytes), "pop extern frame");
