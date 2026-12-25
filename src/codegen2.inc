@@ -1160,7 +1160,7 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
         // 二者必须区分，否则会从空表达式栈上 pop 一个值（g(3)+g(4) 那次回归）
         emitExpr(e->lhs.get(), inst);
         popReg(0, 8);
-        tgtSlot = tempOffset(inst, 2);
+        tgtSlot = tempOffset(inst, 19);
         storeSlot(0, 8, tgtSlot);
     }
     // 参数求值到 R4+i
@@ -1267,7 +1267,7 @@ void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
     if (rc->fnPtrSlot < 0 && !rc->fnSlotGlobal()) {
         emitExpr(e->lhs.get(), inst);
         popReg(0, 8);
-        tgtSlot = tempOffset(inst, 2);
+        tgtSlot = tempOffset(inst, 19);
         storeSlot(0, 8, tgtSlot);
     }
     // 固定实参 → R4+i（与直接变参调用同序）
