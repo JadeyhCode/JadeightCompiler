@@ -1202,11 +1202,11 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
         loadSlot(r, 8, tempOffset(inst, 15));
         pushReg(r, 8);
         pushConst(8, 0);
-        emitBinaryOp(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+        emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
     };
     // 检查句柄非零
     loadSlot(3, 8, hTmp1); pushReg(3, 8); pushConst(8, 0);
-    emitBinaryOp(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+    emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
     branchOnFlag(lGo1, lSkip1); // 非 0 跳 lGo1，0 跳 lSkip1
     label(lGo1);
     // 读 env 并写入 Thread+200
@@ -1221,7 +1221,7 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     loadPtr(3, 8, hTmp1);
     // 检查函数地址非零
     pushReg(3, 8); pushConst(8, 0);
-    emitBinaryOp(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+    emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
     branchOnFlag(lGo1 + "_b", lSkip1);
     label(lGo1 + "_b");
     ins(OP_SCOPE_PUSH, "", "call *");
