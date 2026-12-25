@@ -910,46 +910,6 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
                     popReg(0, ew);
                     storeSlot(0, ew, off + plan[i].offset);
                 }
-            } else if (vd->init && vd->init->kind == ExprKind::FuncAddr && !vd->init->closureCaps.empty()) {
-                // 闭包变量：env 块存放捕获值，变量本身是 {fn, env} 16 字节
-                const auto& caps = vd->init->closureCaps;
-                const int envBytes = static_cast<int>(caps.size()) * 8;
-                const int envSlot = tempOffset(inst, 2);
-                ins(OP_NEW_ARRAY, std::to_string(envBytes) + " " + std::to_string(envSlot), "closure env");
-                for (auto& c : caps) {
-                    Expr vr(ExprKind::VarRef, s->loc);
-                    vr.name = c.outerName;
-                    VarSlot* ov = nullptr;
-                    for (auto& [sid2, sl2] : inst->slots)
-                        if (sl2.name == c.outerName) { ov = &sl2; break; }
-                    vr.type = ov ? ov->type : nullptr;
-                    const int w = c.width;
-                    emitExpr(&vr, inst);
-                    popReg(2, w);                 // 值存 R2：算地址会用 R0/R1 做临时
-                    loadSlot(1, 8, envSlot);
-                    pushReg(1, 8);
-                    pushConst(8, static_cast<uint64_t>(c.off));
-                    insT(OP_ADD, TD_PTR);
-                    popReg(1, 8);
-                    const int ptrSlot = tempOffset(inst, 3);
-                    storeSlot(1, 8, ptrSlot);
-                    storePtr(2, w, ptrSlot);
-                }
-                emitExpr(vd->init.get(), inst);     // 函数地址
-                popReg(0, 8);
-                storeSlot(0, 8, off);
-                loadSlot(0, 8, envSlot);
-                storeSlot(0, 8, off + 8);
-                {   // 线程槽 = env（被调函数入口从这里取）
-                    const int addrSlot = tempOffset(inst, 3);
-                    pushReg(10, 8);
-                    pushConst(8, 200);
-                    insT(OP_ADD, TD_PTR);
-                    popReg(1, 8);
-                    storeSlot(1, 8, addrSlot);
-                    loadSlot(0, 8, envSlot);
-                    storePtr(0, 8, addrSlot);
-                }
             } else if (vd->init) {
                 emitExpr(vd->init.get(), inst);
                 coerceOnStack(vd->init->type, t, inst);

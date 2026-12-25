@@ -88,7 +88,7 @@ int CodeGen::structRetBuf(FuncInstance* inst, Expr* e) {
 void CodeGen::planStructRetTemps() {
     for (auto* inst : sema_->instances) {
         if (!inst) continue;
-        inst->structRetBase = inst->tempBase + 48;
+        inst->structRetBase = inst->tempBase + 256;
         inst->structRetBytes = 0;
         inst->structRetBufs.clear();
         inst->structRetPlanned = false;
@@ -229,13 +229,25 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
             break;
         }
         case ExprKind::FuncAddr: {
+            // 统一闭包句柄：返回指向堆上 {u64 fn, u64 env} 16 字节块的 8 字节指针
+            const int hSlot = tempOffset(inst, 2);
+            const int fnSlot = tempOffset(inst, 11);
+            ins(OP_NEW_ARRAY, "16 " + std::to_string(hSlot), "fn handle");
+            ins(OP_FUNC_ADDR, std::to_string(e->fnIdx));
+            popReg(0, 8);
+            storeSlot(0, 8, fnSlot);
+            // *(handle + 0) = fn
+            loadSlot(1, 8, hSlot);
+            storeSlot(1, 8, tempOffset(inst, 12));
+            loadSlot(0, 8, fnSlot);
+            storePtr(0, 8, tempOffset(inst, 12));
+
+            // 构造 env 指针（无捕获则 0）
+            const int envSlot = tempOffset(inst, 4);
             if (!e->closureCaps.empty()) {
-                // 捕获闭包作为表达式值（实参）：建 env 填捕获值，压函数地址，env 交给 R7
-                const auto& caps = e->closureCaps;
-                const int envBytes = static_cast<int>(caps.size()) * 8;
-                const int envSlot = tempOffset(inst, 2);
+                const int envBytes = (int)e->closureCaps.size() * 8;
                 ins(OP_NEW_ARRAY, std::to_string(envBytes) + " " + std::to_string(envSlot), "closure env");
-                for (auto& c : caps) {
+                for (auto& c : e->closureCaps) {
                     Expr vr(ExprKind::VarRef, e->loc);
                     vr.name = c.outerName;
                     VarSlot* ov = nullptr;
@@ -245,28 +257,33 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
                     const int w = c.width;
                     emitExpr(&vr, inst);
                     popReg(2, w);
+                    storeSlot(2, 8, tempOffset(inst, 13));
                     loadSlot(1, 8, envSlot);
                     pushReg(1, 8);
                     pushConst(8, static_cast<uint64_t>(c.off));
                     insT(OP_ADD, TD_PTR);
                     popReg(1, 8);
-                    const int ptrSlot2 = tempOffset(inst, 3);
-                    storeSlot(1, 8, ptrSlot2);
-                    storePtr(2, w, ptrSlot2);
+                    storeSlot(1, 8, tempOffset(inst, 14));
+                    loadSlot(2, 8, tempOffset(inst, 13));
+                    storePtr(2, w, tempOffset(inst, 14));
                 }
-                {
-                    const int addrSlot2 = tempOffset(inst, 4);
-                    pushReg(10, 8);
-                    pushConst(8, 200);
-                    insT(OP_ADD, TD_PTR);
-                    popReg(1, 8);
-                    storeSlot(1, 8, addrSlot2);
-                    loadSlot(0, 8, envSlot);
-                    storePtr(0, 8, addrSlot2);      // 线程槽 = env
-                }
+            } else {
+                pushConst(8, 0);
+                popReg(0, 8);
+                storeSlot(0, 8, envSlot);
             }
-            ins(OP_FUNC_ADDR, std::to_string(e->fnIdx));
-            em_.pushD(8);
+            // *(handle + 8) = env
+            loadSlot(1, 8, hSlot);
+            pushReg(1, 8);
+            pushConst(8, 8);
+            insT(OP_ADD, TD_PTR);
+            popReg(1, 8);
+            storeSlot(1, 8, tempOffset(inst, 12));
+            loadSlot(0, 8, envSlot);
+            storePtr(0, 8, tempOffset(inst, 12));
+
+            loadSlot(0, 8, hSlot);
+            pushReg(0, 8);
             break;
         }
         case ExprKind::VarRef: {
@@ -1178,19 +1195,28 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
         if (it == inst->slots.end()) { Diag::error(e->loc, "internal: function pointer slot not found"); pushConst(8, 0); return; }
         loadSlot(3, 8, it->second.offset);
     }
-    if (rc->isClosure) {
-        // 闭包目标：变量布局 {fn, env}，env 写进线程槽（Thread+200）供函数入口读取
-        auto it2 = inst->slots.find(rc->fnPtrSlot);
-        if (it2 != inst->slots.end()) {
-            const int addrSlot = tempOffset(inst, 3);
-            pushReg(10, 8);
-            pushConst(8, 200);
-            insT(OP_ADD, TD_PTR);
-            popReg(1, 8);
-            storeSlot(1, 8, addrSlot);
-            loadSlot(0, 8, it2->second.offset + 8);
-            storePtr(0, 8, addrSlot);
-        }
+    // 统一闭包句柄解引用：槽里保存的是指向 {fn, env} 的 8 字节句柄指针（R3 当前持有句柄）
+    if (rc->fnSlotGlobal() || rc->fnPtrSlot >= 0 || true) {
+        // 先将句柄值存入临时槽（R3 随后可能被后续指令覆盖）
+        const int hTmp = tempOffset(inst, 15);
+        storeSlot(3, 8, hTmp);
+        // 计算 handle+8 地址放入临时槽用于读 env
+        pushReg(3, 8);
+        pushConst(8, 8);
+        insT(OP_ADD, TD_PTR);
+        popReg(1, 8);
+        storeSlot(1, 8, tempOffset(inst, 16));
+        // env 写入 Thread+200
+        const int tSlot = tempOffset(inst, 17);
+        pushReg(10, 8);
+        pushConst(8, 200);
+        insT(OP_ADD, TD_PTR);
+        popReg(1, 8);
+        storeSlot(1, 8, tSlot);
+        loadPtr(0, 8, tempOffset(inst, 16));
+        storePtr(0, 8, tSlot);
+        // 真实函数地址写入 R3
+        loadPtr(3, 8, hTmp);
     }
     ins(OP_SCOPE_PUSH, "", "call *");
     if (rc->indRetBytes > 0) {
@@ -1297,6 +1323,24 @@ void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
             return;
         }
         loadSlot(3, 8, it->second.offset);
+    }
+    {
+        const int hTmp = tempOffset(inst, 15);
+        storeSlot(3, 8, hTmp);
+        pushReg(3, 8);
+        pushConst(8, 8);
+        insT(OP_ADD, TD_PTR);
+        popReg(1, 8);
+        storeSlot(1, 8, tempOffset(inst, 16));
+        const int tSlot = tempOffset(inst, 17);
+        pushReg(10, 8);
+        pushConst(8, 200);
+        insT(OP_ADD, TD_PTR);
+        popReg(1, 8);
+        storeSlot(1, 8, tSlot);
+        loadPtr(0, 8, tempOffset(inst, 16));
+        storePtr(0, 8, tSlot);
+        loadPtr(3, 8, hTmp);
     }
     ins(OP_SCOPE_PUSH, "", "call * ...");
     if (rc->indRetBytes > 0) {
