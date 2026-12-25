@@ -428,10 +428,19 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
                 coerceOnStack(e->rhs->type, common, inst);
                 emitCompare(e->binOp, common, inst);
             } else {
+                // C 语义指针算术：ptr +/- int 时整数偏移乘以元素宽度
+                Type* pt = (e->lhs->type && e->lhs->type->kind == TypeKind::Ptr) ? e->lhs->type : nullptr;
+                int step = 1;
+                if (pt && pt->pointee) { step = sema_->sizeOf(pt->pointee); if (step <= 0) step = 1; }
                 emitExpr(e->lhs.get(), inst);
                 coerceOnStack(e->lhs->type, t, inst);
                 emitExpr(e->rhs.get(), inst);
-                coerceOnStack(e->rhs->type, t, inst);
+                coerceOnStack(e->rhs->type, (pt ? Type::make(TypeKind::U64) : t), inst);
+                if (pt && step > 1 && e->rhs->type && e->rhs->type->kind != TypeKind::Ptr) {
+                    pushConst(8, (uint64_t)step);
+                    insT(OP_MUL, TD_U64);
+                    em_.popD(16); em_.pushD(8);
+                }
                 emitBinaryOp(e->binOp, t, inst);
             }
             break;
@@ -1047,29 +1056,21 @@ void CodeGen::emitIncDec(Expr* e, FuncInstance* inst) {
         int step = t->pointee ? sema_->sizeOf(t->pointee) : 1;
         if (step <= 0) step = 1;
         const int addrSlot = tempOffset(inst, 0);
-        const int valSlot = tempOffset(inst, 1);
-        // addrSlot 已存 &p（上面函数入口 storeSlot(1,8,addrSlot) 写入）
-        loadPtr(0, 8, addrSlot);              // R0 = old = *(&p)
-        storeSlot(0, 8, valSlot);             // 备份 old 到 valSlot
-        pushReg(0, 8);
-        pushConst(8, (uint64_t)step);
-        popReg(1, 8);
-        popReg(0, 8);
-        pushReg(0, 8);
-        pushReg(1, 8);
-        insT(inc ? OP_ADD : OP_SUB, TD_PTR);  // 栈上为 [new]
-        popReg(3, 8);                         // R3 = new
-        storePtr(3, 8, addrSlot);             // *(addrSlot) = new，把新指针写回 p（storePtr 的地址参数是槽号 addrSlot，从槽读 &p）
-        if (pre) {
-            pushReg(3, 8);                    // 前置返回 new
-        } else {
-            loadSlot(0, 8, addrSlot);         // 占位？不，直接读 valSlot 里的 old
-            loadSlot(2, 8, valSlot);          // valSlot 里还是 old（我们前面 storeSlot(3,8,valSlot) 覆盖掉了，去掉那句）
-            pushReg(2, 8);
-        }
+        const int oldSlot = tempOffset(inst, 1);
+        loadPtr(0, 8, addrSlot);           // R0 = old（slot 存的是 &p 地址，loadPtr 读 *(槽addrSlot) 即 *(&p)）
+        storeSlot(0, 8, oldSlot);          // oldSlot = old 值
+        loadPtr(3, 8, addrSlot);           // R3 = old
+        pushConst(8, (uint64_t)step);      // 栈压 step
+        popReg(4, 8);                      // R4 = step
+        pushReg(3, 8); pushReg(4, 8);      // 栈压 [old, step]
+        insT(inc ? OP_ADD : OP_SUB, TD_PTR); // [old +/- step]
+        popReg(3, 8);                      // R3 = new
+        storePtr(3, 8, addrSlot);          // *(&p) = new
+        if (pre) pushReg(3, 8);            // 前置：新值
+        else loadSlot(2, 8, oldSlot);      // 后置：读旧值
+        if (!pre) pushReg(2, 8);
         return;
-    }
-    int w = typeWidth(t);
+    }    int w = typeWidth(t);
     if (w <= 0) w = 8;
     loadPtr(0, w, tempOffset(inst, 0));     // R0 = old
     storeSlot(0, w, tempOffset(inst, 1));   // 旧值存 temp1（post 需要，ADD 会覆盖 R0）
