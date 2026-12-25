@@ -9,10 +9,18 @@
 
 ## 构建
 
+`j8run` 在构建时直接引用同级的虚拟机源码 `../Jadeight2ReWrite`，请先并排克隆依赖仓库：
+
 ```bash
+git clone https://github.com/JadeyhCode/Jadeight2ReWrite.git
+git clone https://github.com/JadeyhCode/JadeightCompiler.git
+cd JadeightCompiler
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target j8c j8run
 ```
+
+跑分基准（j8 解释器 / `--jit` 与 CPython、Node、Java、C 的实测对比）见
+[j8bench](https://github.com/JadeyhCode/j8bench)。
 
 产出：
 - `build/j8c`    —— 编译器：`.j8` → `.bc`（v3 模块 `"J3BC"`；`-S` 可同时留下 `.jasm`）
