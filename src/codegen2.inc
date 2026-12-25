@@ -1044,13 +1044,29 @@ void CodeGen::emitIncDec(Expr* e, FuncInstance* inst) {
     popReg(1, 8);
     storeSlot(1, 8, tempOffset(inst, 0));   // addr
     if (t->kind == TypeKind::Ptr) {
-        loadPtr(0, 8, tempOffset(inst, 0));
+        int step = t->pointee ? sema_->sizeOf(t->pointee) : 1;
+        if (step <= 0) step = 1;
+        const int addrSlot = tempOffset(inst, 0);
+        const int valSlot = tempOffset(inst, 1);
+        // addrSlot 已存 &p（上面函数入口 storeSlot(1,8,addrSlot) 写入）
+        loadPtr(0, 8, addrSlot);              // R0 = old = *(&p)
+        storeSlot(0, 8, valSlot);             // 备份 old 到 valSlot
         pushReg(0, 8);
-        pushConst(8, 1);
-        insT(inc ? OP_ADD : OP_SUB, TD_PTR);
+        pushConst(8, (uint64_t)step);
         popReg(1, 8);
-        storePtr(1, 8, tempOffset(inst, 0));
+        popReg(0, 8);
+        pushReg(0, 8);
         pushReg(1, 8);
+        insT(inc ? OP_ADD : OP_SUB, TD_PTR);  // 栈上为 [new]
+        popReg(3, 8);                         // R3 = new
+        storePtr(3, 8, addrSlot);             // *(addrSlot) = new，把新指针写回 p（storePtr 的地址参数是槽号 addrSlot，从槽读 &p）
+        if (pre) {
+            pushReg(3, 8);                    // 前置返回 new
+        } else {
+            loadSlot(0, 8, addrSlot);         // 占位？不，直接读 valSlot 里的 old
+            loadSlot(2, 8, valSlot);          // valSlot 里还是 old（我们前面 storeSlot(3,8,valSlot) 覆盖掉了，去掉那句）
+            pushReg(2, 8);
+        }
         return;
     }
     int w = typeWidth(t);
