@@ -1195,29 +1195,35 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
         if (it == inst->slots.end()) { Diag::error(e->loc, "internal: function pointer slot not found"); pushConst(8, 0); return; }
         loadSlot(3, 8, it->second.offset);
     }
-    // 统一闭包句柄解引用：槽里保存的是指向 {fn, env} 的 8 字节句柄指针（R3 当前持有句柄）
-    if (rc->fnSlotGlobal() || rc->fnPtrSlot >= 0 || true) {
-        // 先将句柄值存入临时槽（R3 随后可能被后续指令覆盖）
-        const int hTmp = tempOffset(inst, 15);
-        storeSlot(3, 8, hTmp);
-        // 计算 handle+8 地址放入临时槽用于读 env
-        pushReg(3, 8);
-        pushConst(8, 8);
-        insT(OP_ADD, TD_PTR);
-        popReg(1, 8);
-        storeSlot(1, 8, tempOffset(inst, 16));
-        // env 写入 Thread+200
-        const int tSlot = tempOffset(inst, 17);
-        pushReg(10, 8);
-        pushConst(8, 200);
-        insT(OP_ADD, TD_PTR);
-        popReg(1, 8);
-        storeSlot(1, 8, tSlot);
-        loadPtr(0, 8, tempOffset(inst, 16));
-        storePtr(0, 8, tSlot);
-        // 真实函数地址写入 R3
-        loadPtr(3, 8, hTmp);
-    }
+    std::string lGo1 = newLabel("Lindgo_a"), lSkip1 = newLabel("Lindskip_a"), lEnd1 = newLabel("Lindend_a");
+    const int hTmp1 = tempOffset(inst, 15);
+    storeSlot(3, 8, hTmp1);
+    auto pushNeZero = [&](int r) {
+        loadSlot(r, 8, tempOffset(inst, 15));
+        pushReg(r, 8);
+        pushConst(8, 0);
+        emitBinaryOp(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+    };
+    // 检查句柄非零
+    loadSlot(3, 8, hTmp1); pushReg(3, 8); pushConst(8, 0);
+    emitBinaryOp(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+    branchOnFlag(lGo1, lSkip1); // 非 0 跳 lGo1，0 跳 lSkip1
+    label(lGo1);
+    // 读 env 并写入 Thread+200
+    loadSlot(3, 8, hTmp1);
+    pushReg(3, 8); pushConst(8, 8); insT(OP_ADD, TD_PTR); popReg(1, 8);
+    storeSlot(1, 8, tempOffset(inst, 16));
+    const int tSlot1 = tempOffset(inst, 17);
+    pushReg(10, 8); pushConst(8, 200); insT(OP_ADD, TD_PTR); popReg(1, 8);
+    storeSlot(1, 8, tSlot1);
+    loadPtr(0, 8, tempOffset(inst, 16)); storePtr(0, 8, tSlot1);
+    // 真实函数地址到 R3
+    loadPtr(3, 8, hTmp1);
+    // 检查函数地址非零
+    pushReg(3, 8); pushConst(8, 0);
+    emitBinaryOp(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+    branchOnFlag(lGo1 + "_b", lSkip1);
+    label(lGo1 + "_b");
     ins(OP_SCOPE_PUSH, "", "call *");
     if (rc->indRetBytes > 0) {
         ins(OP_STACK_ALLOC, std::to_string(rc->indRetBytes), "ret area");
@@ -1246,7 +1252,10 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
         }
     }
     ins(OP_SCOPE_POP);
-    if (retW > 0) pushReg(0, retW);
+    if (retW > 0) { pushReg(0, retW); jumpTo(lEnd1); }
+    label(lSkip1);
+    pushConst(8, 0);
+    label(lEnd1);
 }
 
 void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
