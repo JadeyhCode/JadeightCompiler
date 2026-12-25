@@ -1814,12 +1814,14 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
     if (name == "__pfp") {
         FuncInstance* h = helper("__pfp");
         if (!h) return;
+        // 两个实参全部求值完再 pop 到 R4/R5：之前先 pop 到 R4 再 emitExpr(arg1)，
+        // arg1 若含函数调用（如 TX_calcMul(...)）会改写 R4，导致 prec 变成垃圾值、__pfp 死循环。
         emitExpr(e->args[0].get(), inst);              // prec
         coerceOnStack(e->args[0]->type, Type::make(TypeKind::U64), inst);
-        popReg(4, 8);
         emitExpr(e->args[1].get(), inst);              // v（f64 位模式 8 字节）
         coerceOnStack(e->args[1]->type, Type::make(TypeKind::F64), inst);
         popReg(5, 8);
+        popReg(4, 8);
         ins(OP_SCOPE_PUSH, "", "call helper __pfp");
         pushReg(4, 8);
         pushReg(5, 8);
@@ -1835,10 +1837,10 @@ void CodeGen::emitCallExpr(Expr* e, FuncInstance* inst) {
         if (!h) return;
         emitExpr(e->args[0].get(), inst);
         coerceOnStack(e->args[0]->type, Type::make(TypeKind::U64), inst);
-        popReg(4, 8);
         emitExpr(e->args[1].get(), inst);
         coerceOnStack(e->args[1]->type, Type::make(TypeKind::U64), inst);
         popReg(5, 8);
+        popReg(4, 8);
         ins(OP_SCOPE_PUSH, "", "call helper __pwdec");
         pushReg(4, 8);
         pushReg(5, 8);
