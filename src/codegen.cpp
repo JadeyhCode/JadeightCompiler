@@ -1111,11 +1111,13 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
                 label(labels[i]);
                 emitStmt(s->cases[i].body.get(), inst);
             }
-            loopStack_.pop_back();
             if (s->defaultBody) {
                 label(lDef);
                 emitStmt(s->defaultBody.get(), inst);
             }
+            // defaultBody 也必须在 loopStack_ 弹出之前生成，否则 switch default 里的
+            // break 会跳穿到外层 while/for 的出口（TX_eval 只能读首个 token 即因此）。
+            loopStack_.pop_back();
             label(lEnd);
             break;
         }
