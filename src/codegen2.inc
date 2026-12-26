@@ -1202,10 +1202,6 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     loadSlot(3, 8, hHandleSlot);
     pushReg(3, 8); pushConst(8, 8); insT(OP_ADD, TD_PTR); popReg(1, 8);
     storeSlot(1, 8, tempOffset(inst, 22));
-    const int tSlot1 = tempOffset(inst, 23);
-    pushReg(10, 8); pushConst(8, 200); insT(OP_ADD, TD_PTR); popReg(1, 8);
-    storeSlot(1, 8, tSlot1);
-    loadPtr(0, 8, tempOffset(inst, 22)); storePtr(0, 8, tSlot1);
 
     loadPtr(3, 8, hHandleSlot);   // R3 = fn 地址
     pushReg(3, 8); pushConst(8, 0);
@@ -1214,6 +1210,7 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     label(lGo1 + "_b");
 
     // 4) 正式调用：压 SCOPE、分配返回区、压 R4+ 实参、对齐帧基址、CALL_IND
+    ins(jadeight::OP_CLOSURE_ENV_SLOT, std::to_string(tempOffset(inst, 22)), "set closure env from slot");
     ins(OP_SCOPE_PUSH, "", "call *");
     if (rc->indRetBytes > 0) {
         ins(OP_STACK_ALLOC, std::to_string(rc->indRetBytes), "ret area");
@@ -1323,15 +1320,12 @@ void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
     loadSlot(3, 8, hvSlot);
     pushReg(3, 8); pushConst(8, 8); insT(OP_ADD, TD_PTR); popReg(1, 8);
     storeSlot(1, 8, tempOffset(inst, 22));
-    const int tSlot = tempOffset(inst, 23);
-    pushReg(10, 8); pushConst(8, 200); insT(OP_ADD, TD_PTR); popReg(1, 8);
-    storeSlot(1, 8, tSlot);
-    loadPtr(0, 8, tempOffset(inst, 22)); storePtr(0, 8, tSlot);
     loadPtr(3, 8, hvSlot);
     pushReg(3, 8); pushConst(8, 0);
     emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
     branchOnFlag(lGoV + "_b", lSkipV);
     label(lGoV + "_b");
+    ins(jadeight::OP_CLOSURE_ENV_SLOT, std::to_string(tempOffset(inst, 22)), "set closure env from slot");
     ins(OP_SCOPE_PUSH, "", "call * ...");
     if (rc->indRetBytes > 0) {
         ins(OP_STACK_ALLOC, std::to_string(rc->indRetBytes), "ret area");
