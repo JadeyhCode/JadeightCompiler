@@ -88,7 +88,7 @@ int CodeGen::structRetBuf(FuncInstance* inst, Expr* e) {
 void CodeGen::planStructRetTemps() {
     for (auto* inst : sema_->instances) {
         if (!inst) continue;
-        inst->structRetBase = inst->tempBase + 256;
+        inst->structRetBase = inst->tempBase + 400;
         inst->structRetBytes = 0;
         inst->structRetBufs.clear();
         inst->structRetPlanned = false;
@@ -1152,78 +1152,68 @@ void CodeGen::callHelper(const std::string& name, int argWidth, FuncInstance* in
 void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     ResolvedCall* rc = e->resolved;
     if (rc && rc->indVariadic) { emitIndirectVariadicCall(e, inst); return; }
-    // 目标地址来自表达式时先求值并存进帧内临时槽：它的求值本身可能是一次调用，
-    // 会把实参寄存器 R4+ 覆盖掉（如 pick(1)(10)），所以必须在参数之后再装 R3。
-    int tgtSlot = -1;
-    if (rc->fnPtrSlot < 0 && !rc->fnSlotGlobal()) {
-        // 仅当目标是表达式（非全局变量）时才需要先求值；全局目标的 fnPtrSlot 也是 -1，
-        // 二者必须区分，否则会从空表达式栈上 pop 一个值（g(3)+g(4) 那次回归）
-        emitExpr(e->lhs.get(), inst);
-        popReg(0, 8);
-        tgtSlot = tempOffset(inst, 19);
-        storeSlot(0, 8, tgtSlot);
-    }
-    // 参数求值到 R4+i
+
+    // 1) 先求值全部实参并压入数据栈（嵌套闭包/函数调用不会互相覆盖寄存器）
     for (size_t i = 0; i < e->args.size(); ++i) {
         emitExpr(e->args[i].get(), inst);
         Type* pt = (i < rc->indParamTypes.size()) ? rc->indParamTypes[i] : e->args[i]->type;
         if (pt) coerceOnStack(e->args[i]->type, pt, inst);
+    }
+    for (size_t i = e->args.size(); i-- > 0;) {
+        Type* pt = (i < rc->indParamTypes.size()) ? rc->indParamTypes[i] : e->args[i]->type;
         int w = pt ? (pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt))) : 8;
         if (w <= 0) w = 8;
         popReg(4 + static_cast<int>(i), w);
     }
-    // 目标地址（函数指针变量；按 varId 查当前帧偏移）
+
+    // 2) 求被调句柄并保存到当前函数帧内的专属临时槽（tempOffset 21，避开 FuncAddr 的 0..18 槽）
+    const int hHandleSlot = tempOffset(inst, 21);
     if (rc->fnSlotGlobal()) {
-        // 全局函数指针：值在静态区
         auto so = staticOff_.find("G::" + rc->fnPtrGlobal);
         if (so != staticOff_.end()) {
             pushStaticsBase(inst);
             pushConst(8, static_cast<uint64_t>(so->second));
             insT(OP_ADD, TD_PTR);
             popReg(1, 8);
-            const int tmpS = tempOffset(inst, 3);
-            storeSlot(1, 8, tmpS);
-            loadPtr(3, 8, tmpS);
+            storeSlot(1, 8, tempOffset(inst, 22));
+            loadPtr(3, 8, tempOffset(inst, 22));
         } else {
             pushConst(8, 0);
             popReg(3, 8);
         }
     } else if (rc->fnPtrSlot < 0) {
-        loadSlot(3, 8, tgtSlot);
+        emitExpr(e->lhs.get(), inst);
+        popReg(3, 8);
     } else {
         auto it = inst->slots.find(rc->fnPtrSlot);
-        if (it == inst->slots.end()) { Diag::error(e->loc, "internal: function pointer slot not found"); pushConst(8, 0); return; }
-        loadSlot(3, 8, it->second.offset);
+        if (it == inst->slots.end()) { Diag::error(e->loc, "internal: function pointer slot not found"); pushConst(8, 0); }
+        else loadSlot(3, 8, it->second.offset);
     }
+    storeSlot(3, 8, hHandleSlot);
+
+    // 3) 解引用句柄 {fn, env}，并做 NULL 保护
     std::string lGo1 = newLabel("Lindgo_a"), lSkip1 = newLabel("Lindskip_a"), lEnd1 = newLabel("Lindend_a");
-    const int hTmp1 = tempOffset(inst, 15);
-    storeSlot(3, 8, hTmp1);
-    auto pushNeZero = [&](int r) {
-        loadSlot(r, 8, tempOffset(inst, 15));
-        pushReg(r, 8);
-        pushConst(8, 0);
-        emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
-    };
-    // 检查句柄非零
-    loadSlot(3, 8, hTmp1); pushReg(3, 8); pushConst(8, 0);
+    loadSlot(3, 8, hHandleSlot);
+    pushReg(3, 8); pushConst(8, 0);
     emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
-    branchOnFlag(lGo1, lSkip1); // 非 0 跳 lGo1，0 跳 lSkip1
+    branchOnFlag(lGo1, lSkip1);
     label(lGo1);
-    // 读 env 并写入 Thread+200
-    loadSlot(3, 8, hTmp1);
+
+    loadSlot(3, 8, hHandleSlot);
     pushReg(3, 8); pushConst(8, 8); insT(OP_ADD, TD_PTR); popReg(1, 8);
-    storeSlot(1, 8, tempOffset(inst, 16));
-    const int tSlot1 = tempOffset(inst, 17);
+    storeSlot(1, 8, tempOffset(inst, 22));
+    const int tSlot1 = tempOffset(inst, 23);
     pushReg(10, 8); pushConst(8, 200); insT(OP_ADD, TD_PTR); popReg(1, 8);
     storeSlot(1, 8, tSlot1);
-    loadPtr(0, 8, tempOffset(inst, 16)); storePtr(0, 8, tSlot1);
-    // 真实函数地址到 R3
-    loadPtr(3, 8, hTmp1);
-    // 检查函数地址非零
+    loadPtr(0, 8, tempOffset(inst, 22)); storePtr(0, 8, tSlot1);
+
+    loadPtr(3, 8, hHandleSlot);   // R3 = fn 地址
     pushReg(3, 8); pushConst(8, 0);
     emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
     branchOnFlag(lGo1 + "_b", lSkip1);
     label(lGo1 + "_b");
+
+    // 4) 正式调用：压 SCOPE、分配返回区、压 R4+ 实参、对齐帧基址、CALL_IND
     ins(OP_SCOPE_PUSH, "", "call *");
     if (rc->indRetBytes > 0) {
         ins(OP_STACK_ALLOC, std::to_string(rc->indRetBytes), "ret area");
@@ -1238,38 +1228,27 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     const int frameAbove = rc->indRetBytes + rc->indArgBytes;
     if (frameAbove) { ins(OP_STACK_MOVE, std::to_string(frameAbove), "frame base"); em_.popD(frameAbove); }
     ins(OP_CALL_IND, std::to_string(3) + ", " + std::to_string(rc->indRetBytes) + ", 0", "call *");
-    // 与直接调用同序：调用作用域内读返回区 → SCOPE_POP → 再压栈
+
     int retW = 0;
     if (rc->indRetBytes > 0) {
         Type* rt = rc->indRetType;
-        if (rt && !rt->isStruct() && rt->kind != TypeKind::Exist) {
-            retW = typeWidth(rt);
-            if (retW <= 0) retW = 8;
-            loadSlot(0, retW, 0);
-        } else {
-            retW = 8;
-            loadSlot(0, 8, 0);
-        }
+        retW = (rt && !rt->isStruct() && rt->kind != TypeKind::Exist) ? (typeWidth(rt) > 0 ? typeWidth(rt) : 8) : 8;
+        loadSlot(0, retW, 0);
     }
     ins(OP_SCOPE_POP);
-    if (retW > 0) { pushReg(0, retW); jumpTo(lEnd1); }
+    jumpTo(lEnd1);
     label(lSkip1);
     pushConst(8, 0);
+    popReg(0, 8);
     label(lEnd1);
+    if (retW > 0) pushReg(0, retW);
 }
-
 void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
     ResolvedCall* rc = e->resolved;
     const size_t fixedN = rc->indParamTypes.size();
     const size_t extraN = e->args.size() > fixedN ? e->args.size() - fixedN : 0;
     // 目标表达式先求值并存入帧内临时槽（实参求值可能覆盖 R0..R3）
-    int tgtSlot = -1;
-    if (rc->fnPtrSlot < 0 && !rc->fnSlotGlobal()) {
-        emitExpr(e->lhs.get(), inst);
-        popReg(0, 8);
-        tgtSlot = tempOffset(inst, 19);
-        storeSlot(0, 8, tgtSlot);
-    }
+
     // 固定实参 → R4+i（与直接变参调用同序）
     for (size_t i = 0; i < fixedN; ++i) {
         emitExpr(e->args[i].get(), inst);
@@ -1323,7 +1302,8 @@ void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
             popReg(3, 8);
         }
     } else if (rc->fnPtrSlot < 0) {
-        loadSlot(3, 8, tgtSlot);
+        emitExpr(e->lhs.get(), inst);
+        popReg(3, 8);
     } else {
         auto it = inst->slots.find(rc->fnPtrSlot);
         if (it == inst->slots.end()) {
@@ -1333,24 +1313,25 @@ void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
         }
         loadSlot(3, 8, it->second.offset);
     }
-    {
-        const int hTmp = tempOffset(inst, 15);
-        storeSlot(3, 8, hTmp);
-        pushReg(3, 8);
-        pushConst(8, 8);
-        insT(OP_ADD, TD_PTR);
-        popReg(1, 8);
-        storeSlot(1, 8, tempOffset(inst, 16));
-        const int tSlot = tempOffset(inst, 17);
-        pushReg(10, 8);
-        pushConst(8, 200);
-        insT(OP_ADD, TD_PTR);
-        popReg(1, 8);
-        storeSlot(1, 8, tSlot);
-        loadPtr(0, 8, tempOffset(inst, 16));
-        storePtr(0, 8, tSlot);
-        loadPtr(3, 8, hTmp);
-    }
+    const int hvSlot = tempOffset(inst, 21);
+    storeSlot(3, 8, hvSlot);
+    std::string lGoV = newLabel("Lindgo_v"), lSkipV = newLabel("Lindskip_v"), lEndV = newLabel("Lindend_v");
+    loadSlot(3, 8, hvSlot); pushReg(3, 8); pushConst(8, 0);
+    emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+    branchOnFlag(lGoV, lSkipV);
+    label(lGoV);
+    loadSlot(3, 8, hvSlot);
+    pushReg(3, 8); pushConst(8, 8); insT(OP_ADD, TD_PTR); popReg(1, 8);
+    storeSlot(1, 8, tempOffset(inst, 22));
+    const int tSlot = tempOffset(inst, 23);
+    pushReg(10, 8); pushConst(8, 200); insT(OP_ADD, TD_PTR); popReg(1, 8);
+    storeSlot(1, 8, tSlot);
+    loadPtr(0, 8, tempOffset(inst, 22)); storePtr(0, 8, tSlot);
+    loadPtr(3, 8, hvSlot);
+    pushReg(3, 8); pushConst(8, 0);
+    emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+    branchOnFlag(lGoV + "_b", lSkipV);
+    label(lGoV + "_b");
     ins(OP_SCOPE_PUSH, "", "call * ...");
     if (rc->indRetBytes > 0) {
         ins(OP_STACK_ALLOC, std::to_string(rc->indRetBytes), "ret area");
@@ -1382,6 +1363,12 @@ void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
         }
     }
     ins(OP_SCOPE_POP);
+    if (retW > 0) { jumpTo(lEndV); }
+    jumpTo(lEndV);
+    label(lSkipV);
+    pushConst(8, 0);
+    popReg(0, 8);
+    label(lEndV);
     if (retW > 0) pushReg(0, retW);
 }
 

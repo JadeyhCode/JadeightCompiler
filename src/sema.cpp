@@ -1298,7 +1298,7 @@ void Sema::layoutLocals(FuncInstance* inst) {
     inst->tempBase = baseLocal + cum;
     // temp 槽 0..5 共 48 字节（闭包入口用槽 5 存 &Thread.closureEnv；槽 5 曾因
     // localBytes=cum+48 落在帧外 8 字节，被下一次 CALL 的新帧覆盖 → 捕获读成垃圾）
-    inst->localBytes = cum + 264;
+    inst->localBytes = cum + 408;
 }
 
 VarSlot* Sema::findVar(FuncInstance* inst, const std::string& name) {
