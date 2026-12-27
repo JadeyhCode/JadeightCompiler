@@ -49,7 +49,8 @@ j8run out.bc [--externs manifest.txt] [--lib lib.so] [--threads N] [--jit]
 - `-emit-externs`：输出外部函数清单（`j8run --externs` 用 libffi 注册 C 函数）
 - `--native`：纯编译器模式，直接产出独立原生可执行文件（LLVM IR → opt-14 → llc-14 → gcc 链接 `runtime/j8rt.c`），
   默认不写 `.bc`；`-c` 只出 `.o`，`-target TAG` 指定目标平台（`linux-x86_64` 本机可链接，交叉目标只出 `.o`），
-  `--cpu CPU` 透传 `llc -mcpu`。产物只依赖 libc/libm/libdl/libpthread，不需要 `j8run` 或 Jadeight VM。
+  `--cpu CPU` 透传 `llc -mcpu`，`--threads N` 写入 SPMD 线程数（默认读运行期 `J8_THREADS`）。
+  产物只依赖 libc/libm/libdl/libpthread/libffi，不需要 `j8run` 或 Jadeight VM。
 
 ## 语言特性
 
