@@ -350,6 +350,8 @@ private:
         ir_ << "declare ptr @j8_try_push()\n";
         ir_ << "declare void @j8_try_end()\n";
         ir_ << "declare void @j8_throw(ptr)\n";
+        ir_ << "declare i32 @j8_dl_reg(ptr, ptr)\n";
+        ir_ << "declare void @j8_dl_call(i32, ptr, ptr)\n";
         ir_ << "declare i32 @_setjmp(ptr)\n";
         ir_ << "@j8_code = private constant [" << img_.code.size() << " x i8] c\""
             << hexEscape(img_.code) << "\"\n\n";
@@ -480,8 +482,7 @@ private:
                 if (!pushState(next, s)) return false;
                 term = true;
             } else if (op == OP_JMP_IND ||
-                       op == OP_JIT_SUBMIT || op == OP_JIT_COMPILE || op == OP_CALL_NATIVE ||
-                       op == OP_DL_REG || op == OP_DL_CALL) {
+                       op == OP_JIT_SUBMIT || op == OP_JIT_COMPILE || op == OP_CALL_NATIVE) {
                 err_ = "函数 " + std::to_string(fi) + " 偏移 " + std::to_string(off - f.offset) +
                        "：指令 " + std::string(opName(op)) + " 暂不支持 AOT（现场编译/JIT 可用）";
                 return false;
@@ -512,6 +513,12 @@ private:
                 case OP_LEA:
                     if (p[1] == 0) banRegion(rdLE32(p + 2));   // 地址被取走：对象大小未知，整段留在内存
                     break;
+                case OP_DL_REG: {
+                    // 签名串是运行时从帧里读取的字节数组：签名区必须留在真内存（不能提升成标量 alloca）
+                    const long sbase = static_cast<long>(rdLE32(p + 5));
+                    banRegion(sbase);
+                    break;
+                }
                 case OP_LOAD: case OP_STORE:
                     if (p[3] == 1) bannedSlots_.insert(static_cast<long>(rdLE32(p + 4)));
                     break;
@@ -791,6 +798,32 @@ private:
                 const std::string v = tmp();
                 fn_ << "  " << v << " = add i64 " << cb << ", " << eoff << "\n";
                 pushTyped(sp, TD_U64, v);
+                return false;
+            }
+            case OP_DL_REG: {
+                const uint32_t fnOff = rdLE32(p + 1);
+                const uint32_t sigOff = rdLE32(p + 5);
+                const uint32_t outOff = rdLE32(p + 9);
+                const std::string fnv = ld(TD_U64, sb + static_cast<long>(fnOff));
+                const std::string fnptr = tmp();
+                fn_ << "  " << fnptr << " = inttoptr i64 " << fnv << " to ptr\n";
+                const std::string sigp = tmp();
+                fn_ << "  " << sigp << " = getelementptr i8, ptr %frame, i64 " << (sb + static_cast<long>(sigOff)) << "\n";
+                const std::string idx = tmp();
+                fn_ << "  " << idx << " = call i32 @j8_dl_reg(ptr " << fnptr << ", ptr " << sigp << ")\n";
+                const std::string idx64 = tmp();
+                fn_ << "  " << idx64 << " = sext i32 " << idx << " to i64\n";
+                st(TD_U64, sb + static_cast<long>(outOff), idx64);
+                return false;
+            }
+            case OP_DL_CALL: {
+                const uint32_t idxOff = rdLE32(p + 1);
+                const uint32_t argOff = rdLE32(p + 5);
+                const uint32_t retOff = rdLE32(p + 9);
+                const std::string idxv = ld(TD_U32, sb + static_cast<long>(idxOff));
+                const std::string ap = gep(sb + static_cast<long>(argOff));
+                const std::string rp = gep(sb + static_cast<long>(retOff));
+                fn_ << "  call void @j8_dl_call(i32 " << idxv << ", ptr " << ap << ", ptr " << rp << ")\n";
                 return false;
             }
             case OP_CLOSURE_ENV_SLOT: {
@@ -1553,9 +1586,8 @@ private:
                     const std::string fl = ld(TD_U32, ab + 8);
                     const std::string ptr = tmp();
                     fn_ << "  " << ptr << " = inttoptr i64 " << pv << " to ptr\n";
-                    const std::string fl32 = fromI64(TD_U32, fl);
                     const std::string r = tmp();
-                    fn_ << "  " << r << " = call ptr @j8_dlopen(ptr " << ptr << ", i32 " << fl32 << ")\n";
+                    fn_ << "  " << r << " = call ptr @j8_dlopen(ptr " << ptr << ", i32 " << fl << ")\n";
                     const std::string iv = tmp();
                     fn_ << "  " << iv << " = ptrtoint ptr " << r << " to i64\n";
                     st(TD_PTR, rb, iv);

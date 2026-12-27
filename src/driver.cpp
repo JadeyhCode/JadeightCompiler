@@ -1160,7 +1160,7 @@ int main(int argc, char* argv[]) {
                 if (chk.good()) stdLink = std::string(" '") + J8_STDLIB_A + "' -lstdc++ -lz";
                 else std::cerr << "j8c: 警告：找不到标准库 " << J8_STDLIB_A << "（请先构建 j8std_static）\n";
             }
-            if (run(std::string("gcc -O2 ") + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "'" + stdLink + " -lm -ldl -pthread") != 0) {
+            if (run(std::string("gcc -O2 ") + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "'" + stdLink + " -lm -ldl -pthread -lffi") != 0) {
                 std::cerr << "j8c: 链接失败（运行时 " << rt << "）\n";
                 failed = true;
                 continue;
