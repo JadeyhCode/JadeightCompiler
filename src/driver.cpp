@@ -1154,14 +1154,16 @@ int main(int argc, char* argv[]) {
                 failed = true;
                 continue;
             }
-            if (tag != host) {
-                std::cerr << "j8c: 目标 " << tag << " 需要交叉工具链；已生成目标文件 " << objPath
-                          << "（IR: " << llPath << "），未链接\n";
+            if (compileOnly) {
+                if (verbose) std::cerr << "j8c: AOT 目标文件 " << objPath << "（" << tag << "）\n";
                 if (optOk) std::remove(optPath.c_str());
                 continue;
             }
-            if (compileOnly) {
-                if (verbose) std::cerr << "j8c: AOT 目标文件 " << objPath << "（" << tag << "）\n";
+            const char* ccEnvEarly = std::getenv("J8C_AOT_CC");
+            const bool haveCrossCC = ccEnvEarly && *ccEnvEarly;
+            if (tag != host && !haveCrossCC) {
+                std::cerr << "j8c: 目标 " << tag << " 需要交叉工具链（可用 J8C_AOT_CC 指定）；已生成目标文件 "
+                          << objPath << "（IR: " << llPath << "），未链接\n";
                 if (optOk) std::remove(optPath.c_str());
                 continue;
             }
@@ -1176,6 +1178,8 @@ int main(int argc, char* argv[]) {
             }
             const char* ccEnv = std::getenv("J8C_AOT_CC");
             const std::string cc = (ccEnv && *ccEnv) ? ccEnv : "gcc";
+            if (tag != host)
+                std::cerr << "j8c: 交叉链接 " << tag << " 使用 J8C_AOT_CC=" << cc << "\n";
             if (run(cc + " -O2 " + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "'" + stdLink + " -lm -ldl -pthread -lffi") != 0) {
                 std::cerr << "j8c: 链接失败（运行时 " << rt << "）\n";
                 failed = true;
