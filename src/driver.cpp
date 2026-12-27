@@ -1069,9 +1069,11 @@ int main(int argc, char* argv[]) {
     const bool explicitTargets = !targets.empty();
     const bool wantAot = aot || explicitTargets;
     const bool bundleOut = bundleCfg || portable == "j8x";
-    const bool writePortable = (portable == "bc" || portable == "j8x") ? true
+    // --native 是纯编译器模式：不写 .bc/.j8x，即使源码里写了 #portable bc/j8x
+    const bool writePortable = nativeMode ? false
+                             : (portable == "bc" || portable == "j8x") ? true
                              : (portable == "none") ? false
-                             : nativeMode ? false : !wantAot;
+                             : !wantAot;
     const std::string baseOut = output.empty() ? stem : output;
     const std::string bcOut = output.empty() ? (stem + (bundleOut ? ".j8x" : ".bc")) : output;
 

@@ -56,6 +56,7 @@ void main() { print(7); }
 SRC
 "$J8C" "$TMP/b.j8" --native -o "$TMP/b" >/dev/null 2>&1
 ck "--native 覆盖 #portable bc" "[ -x '$TMP/b' ] && [ ! -e '$TMP/b.bc' ]"
+ck "--native 覆盖后仍是可执行文件" "[ \"\$(timeout 10 '$TMP/b' 2>/dev/null)\" = '7' ]"
 
 echo "===== native 模式测试：$pass 通过 / $fail 失败 ====="
 [ "$fail" -eq 0 ]
