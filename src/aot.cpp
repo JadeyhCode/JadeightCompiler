@@ -793,6 +793,20 @@ private:
                 pushTyped(sp, TD_U64, v);
                 return false;
             }
+            case OP_CLOSURE_ENV_SLOT: {
+                // VM: t.closureEnv = loadRaw(loadRaw(SLOT(off), 8), 8)
+                // AOT: Thread 替身是 @j8_thread，closureEnv 在 Thread+200。
+                const uint32_t off = rdLE32(p + 1);
+                const std::string pv = ld(TD_U64, sb + static_cast<long>(off));
+                const std::string ptr = tmp();
+                fn_ << "  " << ptr << " = inttoptr i64 " << pv << " to ptr\n";
+                const std::string ev = tmp();
+                fn_ << "  " << ev << " = load i64, ptr " << ptr << ", align 1\n";
+                const std::string tp = tmp();
+                fn_ << "  " << tp << " = getelementptr i8, ptr @j8_thread, i64 200\n";
+                fn_ << "  store i64 " << ev << ", ptr " << tp << ", align 1\n";
+                return false;
+            }
             case OP_CALL_IND: {
                 const uint8_t reg = p[1] & 0x0F;
                 const uint32_t argOff = rdLE32(p + 2);
@@ -1376,13 +1390,15 @@ private:
                     };
                     if (aP && !bP) {
                         const std::string no = tmp();
-                        fn_ << "  " << no << " = " << (op == OP_ADD ? "add" : "sub") << " i64 " << oa << ", " << to64(b) << "\n";
+                        const std::string b64 = to64(b);
+                        fn_ << "  " << no << " = " << (op == OP_ADD ? "add" : "sub") << " i64 " << oa << ", " << b64 << "\n";
                         prov_[sloc(sp - 2 * w)] = {base, no};
                         auto pi = provArr_.find(sloc(sp - 2 * w));
                         if (pi != provArr_.end()) provArr_[sloc(sp - 2 * w)] = pi->second;
                     } else if (bP && !aP && op == OP_ADD) {
                         const std::string no = tmp();
-                        fn_ << "  " << no << " = add i64 " << to64(a) << ", " << ob << "\n";
+                        const std::string a64 = to64(a);
+                        fn_ << "  " << no << " = add i64 " << a64 << ", " << ob << "\n";
                         prov_[sloc(sp - 2 * w)] = {base, no};
                         auto pi = provArr_.find(sloc(sp - w));
                         if (pi != provArr_.end()) provArr_[sloc(sp - 2 * w)] = pi->second;

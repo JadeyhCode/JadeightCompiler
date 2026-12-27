@@ -40,6 +40,10 @@ static void usage(const char* prog) {
               << "  --bundle-url NAME=TAG:URL    库缺失时的下载地址（可多次，TAG 可为 any）\n"
               << "  --bundle-require NAME        运行期必须解析成功的库组（可多次/逗号分隔）\n"
               << "  --aot               提前编译：v3 字节码 → LLVM IR → opt -O3 → llc → 原生可执行文件\n"
+              << "  --native            纯编译器模式（等价 --aot + --portable none），直接产出可执行文件\n"
+              << "  -target TAG         指定目标平台（别名 --aot-target；如 linux-x86_64）\n"
+              << "  -c                  只编译为目标文件 .o，不链接（需配 --native/--aot）\n"
+              << "  --cpu CPU           传给 llc 的 -mcpu（如 x86-64-v3 / native）\n"
               << "  --aot-target TAG    为指定平台交叉编译 AOT（可多次；见 #targets 指令）\n"
               << "  --link-stdlib      AOT 链接时强制加入 libj8std.a（默认只在引用 jadure_*/tvg_* extern 时自动加）\n"
               << "  -v / --verbose     详细输出\n"
@@ -769,6 +773,8 @@ int main(int argc, char* argv[]) {
     std::string renameOld, renameNew;
     bool renameWrite = false;
     bool verbose = false, dumpAst = false, aot = false, forceStdlib = false;
+    bool nativeMode = false, compileOnly = false;
+    std::string cpuOverride;
     std::vector<std::string> aotTargetsCmd;
     std::vector<jadeight::BundleLib> bundleLibs;
     std::vector<jadeight::BundleUrl> bundleUrls;
@@ -803,6 +809,10 @@ int main(int argc, char* argv[]) {
         else if (a == "-v" || a == "--verbose") verbose = true;
         else if (a == "--dump-ast") dumpAst = true;
         else if (a == "--aot") aot = true;
+        else if (a == "--native") { aot = true; nativeMode = true; }
+        else if (a == "-c") compileOnly = true;
+        else if (a == "--cpu" && i + 1 < argc) cpuOverride = argv[++i];
+        else if (a == "-target" && i + 1 < argc) aotTargetsCmd.push_back(argv[++i]);
         else if (a == "--link-stdlib") forceStdlib = true;
         else if (a == "--aot-target" && i + 1 < argc) aotTargetsCmd.push_back(argv[++i]);
         else if (a.rfind("--aot-target=", 0) == 0) aotTargetsCmd.push_back(a.substr(13));
@@ -1049,7 +1059,7 @@ int main(int argc, char* argv[]) {
     const bool bundleOut = bundleCfg || portable == "j8x";
     const bool writePortable = (portable == "bc" || portable == "j8x") ? true
                              : (portable == "none") ? false
-                             : !wantAot;
+                             : nativeMode ? false : !wantAot;
     const std::string baseOut = output.empty() ? stem : output;
     const std::string bcOut = output.empty() ? (stem + (bundleOut ? ".j8x" : ".bc")) : output;
 
@@ -1118,7 +1128,9 @@ int main(int argc, char* argv[]) {
             const std::string optPath = outPath + ".opt.ll";
             const std::string llc = "llc-14";
             // 可选：按本机微架构生成（与 C 的 -march=native 对照；默认关，保证产物可移植）
-            const std::string nativeFlag = std::getenv("J8C_AOT_NATIVE") ? " -mcpu=native" : "";
+            std::string nativeFlag;
+            if (!cpuOverride.empty()) nativeFlag = " -mcpu=" + cpuOverride;
+            else if (std::getenv("J8C_AOT_NATIVE")) nativeFlag = " -mcpu=native";
             const bool wantOpt = std::getenv("J8C_AOT_NO_OPT") == nullptr;
             // opt 失败（含 LLVM 自身崩溃）时回退到原始 IR；崩溃输出静默
             const bool optOk = wantOpt && run("opt-14 -opaque-pointers -O3 '" + llPath + "' -o '" + optPath + "' 2>/dev/null") == 0;
@@ -1131,6 +1143,11 @@ int main(int argc, char* argv[]) {
             if (tag != host) {
                 std::cerr << "j8c: 目标 " << tag << " 需要交叉工具链；已生成目标文件 " << objPath
                           << "（IR: " << llPath << "），未链接\n";
+                if (optOk) std::remove(optPath.c_str());
+                continue;
+            }
+            if (compileOnly) {
+                if (verbose) std::cerr << "j8c: AOT 目标文件 " << objPath << "（" << tag << "）\n";
                 if (optOk) std::remove(optPath.c_str());
                 continue;
             }

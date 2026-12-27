@@ -34,6 +34,12 @@ j8c input.j8 [-o out.bc] [-S] [-O0|-O1|-O2] [--no-unroll] [--unroll-limit N]
              [--no-inline] [--ecs-capacity N] [--stack N]
              [-emit-externs manifest.txt] [-v] [--dump-ast]
 
+# 纯编译器 / AOT 模式：直接产出本机可执行文件（不依赖 j8run）
+j8c input.j8 --native -o prog            # 等价 --aot + --portable none
+j8c input.j8 --native -c -o prog.o       # 只编译为目标文件，不链接
+j8c input.j8 --native -target linux-arm64 -o prog   # 交叉目标：只出 .o，不假装链接
+j8c input.j8 --native --cpu x86-64-v3 -o prog       # 透传 llc -mcpu
+
 j8run out.bc [--externs manifest.txt] [--lib lib.so] [--threads N] [--jit]
 ```
 
@@ -41,6 +47,9 @@ j8run out.bc [--externs manifest.txt] [--lib lib.so] [--threads N] [--jit]
 - `-O0/-O1/-O2`：优化级别（默认 `-O2`）。`-O2` 启用常量折叠、常量传播、
   循环展开（全展开 + `#pragma unroll N` 部分展开）、DCE、强度削减
 - `-emit-externs`：输出外部函数清单（`j8run --externs` 用 libffi 注册 C 函数）
+- `--native`：纯编译器模式，直接产出独立原生可执行文件（LLVM IR → opt-14 → llc-14 → gcc 链接 `runtime/j8rt.c`），
+  默认不写 `.bc`；`-c` 只出 `.o`，`-target TAG` 指定目标平台（`linux-x86_64` 本机可链接，交叉目标只出 `.o`），
+  `--cpu CPU` 透传 `llc -mcpu`。产物只依赖 libc/libm/libdl/libpthread，不需要 `j8run` 或 Jadeight VM。
 
 ## 语言特性
 
