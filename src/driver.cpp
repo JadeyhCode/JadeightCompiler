@@ -1135,17 +1135,20 @@ int main(int argc, char* argv[]) {
             }
             // 完整 -O3 管线：llc 自带的 -O3 不做 mem2reg/SROA
             const std::string optPath = outPath + ".opt.ll";
-            const std::string llc = "llc-14";
+            const char* llcEnv = std::getenv("J8C_AOT_LLC");
+            const std::string llc = (llcEnv && *llcEnv) ? llcEnv : "llc-14";
+            const char* optEnv = std::getenv("J8C_AOT_OPT");
+            const std::string opt = (optEnv && *optEnv) ? optEnv : "opt-14";
             // 可选：按本机微架构生成（与 C 的 -march=native 对照；默认关，保证产物可移植）
             std::string nativeFlag;
             if (!cpuOverride.empty()) nativeFlag = " -mcpu=" + cpuOverride;
             else if (std::getenv("J8C_AOT_NATIVE")) nativeFlag = " -mcpu=native";
-            const bool wantOpt = std::getenv("J8C_AOT_NO_OPT") == nullptr;
+            const bool wantOpt = std::getenv("J8C_AOT_NO_OPT") == nullptr && gOpts.optLevel > 0;
             // opt 失败（含 LLVM 自身崩溃）时回退到原始 IR；崩溃输出静默
-            const bool optOk = wantOpt && run("opt-14 -opaque-pointers -O3 '" + llPath + "' -o '" + optPath + "' 2>/dev/null") == 0;
+            const bool optOk = wantOpt && run(opt + " -opaque-pointers -O3 '" + llPath + "' -o '" + optPath + "' 2>/dev/null") == 0;
             const std::string inIr = optOk ? optPath : llPath;
             if (run(llc + nativeFlag + " -opaque-pointers -relocation-model=pic -O3 -filetype=obj '" + inIr + "' -o '" + objPath + "'") != 0) {
-                std::cerr << "j8c: llc-14 失败（需要 llvm-14；IR 保留在 " << llPath << "）\n";
+                std::cerr << "j8c: " << llc << " 失败（需要 llvm-14；IR 保留在 " << llPath << "）\n";
                 failed = true;
                 continue;
             }
@@ -1169,7 +1172,9 @@ int main(int argc, char* argv[]) {
                 if (chk.good()) stdLink = std::string(" '") + J8_STDLIB_A + "' -lstdc++ -lz";
                 else std::cerr << "j8c: 警告：找不到标准库 " << J8_STDLIB_A << "（请先构建 j8std_static）\n";
             }
-            if (run(std::string("gcc -O2 ") + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "'" + stdLink + " -lm -ldl -pthread -lffi") != 0) {
+            const char* ccEnv = std::getenv("J8C_AOT_CC");
+            const std::string cc = (ccEnv && *ccEnv) ? ccEnv : "gcc";
+            if (run(cc + " -O2 " + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "'" + stdLink + " -lm -ldl -pthread -lffi") != 0) {
                 std::cerr << "j8c: 链接失败（运行时 " << rt << "）\n";
                 failed = true;
                 continue;
