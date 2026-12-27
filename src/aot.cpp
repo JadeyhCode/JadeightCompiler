@@ -195,6 +195,11 @@ public:
                 }
             }
         }
+        if (std::getenv("J8C_AOT_DBG_REGABI")) {
+            std::fprintf(stderr, "[aot] regAbi:");
+            for (int i : regAbi_) std::fprintf(stderr, " %d(arg=%u,ret=%u)", i, img_.funcs[i].argSize, img_.funcs[i].retSize);
+            std::fprintf(stderr, "\n");
+        }
     }
 
 private:
@@ -937,15 +942,23 @@ private:
                                 z = tmp();
                                 fn_ << "  " << z << " = zext i" << (pw.second * 8) << " " << v << " to i64\n";
                             }
-                            if (sh == 0) acc = z;
-                            else {
+                            // 按参数在帧内的实际偏移移位：被调函数未读到的参数槽保持 0，
+                            // 不能用「紧凑递增」的 sh，否则缺一个参数会让后面的参数整体错位。
+                            sh = static_cast<int>(rel) * 8;
+                            if (acc.empty()) {
+                                if (sh == 0) acc = z;
+                                else {
+                                    const std::string shv = tmp();
+                                    fn_ << "  " << shv << " = shl i64 " << z << ", " << sh << "\n";
+                                    acc = shv;
+                                }
+                            } else {
                                 const std::string shv = tmp();
                                 fn_ << "  " << shv << " = shl i64 " << z << ", " << sh << "\n";
                                 const std::string ov = tmp();
                                 fn_ << "  " << ov << " = or i64 " << acc << ", " << shv << "\n";
                                 acc = ov;
                             }
-                            sh += pw.second * 8;
                         }
                         if (!acc.empty()) a0v = acc;
                     }

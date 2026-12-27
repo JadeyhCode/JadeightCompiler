@@ -51,5 +51,6 @@ run closure "4 11 "           'void main(){ u32 s=0; for(u32 i=0;i<3;i=i+1){ s=s
 run reflect "42 true true "     '#include <reflect.h>
 static u64 twice(u64 x){return x*2;} void main(){ ptr nm="twice"; print(invoke(nm,21)); print(func_by_name("nope")==0); print(func_by_name("twice")!=0); }'
 run dlreg   "true 42 7 8 "   'void main(){ ptr h=dlopen("libc.so.6",2); ptr f=dlsym(h,"abs"); u32 id=dl_reg(f,"i32(i32)"); print(id!=4294967295); print(dl_call(id,"i32(i32)",-42)); print(dl_call(id,"i32(i32)",7)); ptr f2=dlsym(h,"strlen"); u32 id2=dl_reg(f2,"u64(ptr)"); print(dl_call(id2,"u64(ptr)","jadeight")); }'
+run reggap  "7 6 "              'u32 g(u32 a, u32 b) { u32 c = b + 1; return c + b - 1 + (a - a); } u32 h(u32 a, u32 b) { return b + 1; } void main() { print(h(99, 6)); print(g(0, 3)); }'
 echo "===== AOT battery: $pass 通过 / $fail 失败 ====="
 [ "$fail" -eq 0 ]
