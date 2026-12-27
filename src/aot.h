@@ -32,6 +32,7 @@ bool emitAotIR(const jadeight::ModuleImage& img,
                std::string& err,
                const std::vector<std::vector<AotArrayInfo>>* arrays = nullptr,
                const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>*
-                   externSigs = nullptr);
+                   externSigs = nullptr,
+               int threads = 0);
 
 } // namespace j8

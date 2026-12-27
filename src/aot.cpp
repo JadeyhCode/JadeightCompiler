@@ -63,8 +63,9 @@ class Emitter {
 public:
     Emitter(const ModuleImage& img, const std::vector<std::string>& ext, const std::string& triple,
             const std::vector<std::vector<AotArrayInfo>>* arrays,
-            const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* extSigs)
-        : img_(img), ext_(ext), triple_(triple), arrays_(arrays), extSigs_(extSigs) {}
+            const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* extSigs,
+            int threads)
+        : img_(img), ext_(ext), triple_(triple), arrays_(arrays), extSigs_(extSigs), threads_(threads) {}
 
     bool run(std::string& out, std::string& err) {
         if (getenv("J8_AOT_DUMP")) {
@@ -1721,8 +1722,9 @@ private:
 bool emitAotIR(const ModuleImage& img, const std::vector<std::string>& externNames,
                const std::string& triple, std::string& ir, std::string& err,
                const std::vector<std::vector<AotArrayInfo>>* arrays,
-               const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* externSigs) {
-    Emitter e(img, externNames, triple, arrays, externSigs);
+               const std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>>* externSigs,
+               int threads) {
+    Emitter e(img, externNames, triple, arrays, externSigs, threads);
     return e.run(ir, err);
 }
 

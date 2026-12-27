@@ -44,6 +44,7 @@ static void usage(const char* prog) {
               << "  -target TAG         指定目标平台（别名 --aot-target；如 linux-x86_64）\n"
               << "  -c                  只编译为目标文件 .o，不链接（需配 --native/--aot）\n"
               << "  --cpu CPU           传给 llc 的 -mcpu（如 x86-64-v3 / native）\n"
+              << "  --threads N         写入产物的 SPMD 线程数（默认读运行期 J8_THREADS，缺省 1）\n"
               << "  --aot-target TAG    为指定平台交叉编译 AOT（可多次；见 #targets 指令）\n"
               << "  --link-stdlib      AOT 链接时强制加入 libj8std.a（默认只在引用 jadure_*/tvg_* extern 时自动加）\n"
               << "  -v / --verbose     详细输出\n"
@@ -780,6 +781,7 @@ int main(int argc, char* argv[]) {
     bool verbose = false, dumpAst = false, aot = false, forceStdlib = false;
     bool nativeMode = false, compileOnly = false;
     std::string cpuOverride;
+    int threadsOpt = 0;
     std::vector<std::string> aotTargetsCmd;
     std::vector<jadeight::BundleLib> bundleLibs;
     std::vector<jadeight::BundleUrl> bundleUrls;
@@ -816,6 +818,7 @@ int main(int argc, char* argv[]) {
         else if (a == "--aot") aot = true;
         else if (a == "--native") { aot = true; nativeMode = true; }
         else if (a == "-c") compileOnly = true;
+        else if (a == "--threads" && i + 1 < argc) threadsOpt = std::atoi(argv[++i]);
         else if (a == "--cpu" && i + 1 < argc) cpuOverride = argv[++i];
         else if (a == "-target" && i + 1 < argc) aotTargetsCmd.push_back(argv[++i]);
         else if (a == "--link-stdlib") forceStdlib = true;
@@ -1069,8 +1072,9 @@ int main(int argc, char* argv[]) {
     const std::string bcOut = output.empty() ? (stem + (bundleOut ? ".j8x" : ".bc")) : output;
 
     if (wantAot) {
-                std::cerr << "j8c: 注意：--aot 仍属实验特性（跨平台链接依赖目标工具链；"
-                     "见 docs/04 的 AOT 一节）；提交可执行文件前请用 j8run 对照验证。\n";
+        if (!nativeMode)
+            std::cerr << "j8c: 注意：--aot 仍属实验特性（跨平台链接依赖目标工具链；"
+                         "见 docs/04 的 AOT 一节）；提交可执行文件前请用 j8run 对照验证。\n";
         jadeight::ModuleImage img;
         img.entryFunc = cg.entryFuncIndex;
         img.funcs = cg.moduleFuncs;
@@ -1117,7 +1121,7 @@ int main(int argc, char* argv[]) {
             }
             std::vector<std::pair<std::string, std::pair<std::string, std::vector<std::string>>>> extSigs;
             for (auto* d : sema.externs) extSigs.push_back({d->name, {d->externRetType, d->externTypes}});
-            if (!j8::emitAotIR(img, extNames, triple, ir, aerr, &arrayRegions, &extSigs)) {
+            if (!j8::emitAotIR(img, extNames, triple, ir, aerr, &arrayRegions, &extSigs, threadsOpt)) {
                 std::cerr << "j8c: AOT(" << tag << ") 失败：" << aerr << "\n";
                 failed = true;
                 continue;
