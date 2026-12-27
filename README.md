@@ -38,7 +38,7 @@ j8c input.j8 [-o out.bc] [-S] [-O0|-O1|-O2] [--no-unroll] [--unroll-limit N]
 j8c input.j8 --native -o prog            # 等价 --aot + --portable none
 j8c input.j8 --native -c -o prog.o       # 只编译为目标文件，不链接
 j8c input.j8 --native --emit-lib -o libprog  # 归档为静态库 libprog.a（配 runtime/j8rt.c 链接）
-j8c input.j8 --native -target linux-arm64 -o prog   # 交叉目标：只出 .o，不假装链接
+j8c input.j8 --native -target linux-arm64 -o prog   # 交叉目标：只出 prog.o（单目标仍用 -o 命名），不假装链接
 j8c input.j8 --native --cpu x86-64-v3 -o prog       # 透传 llc -mcpu
 
 j8run out.bc [--externs manifest.txt] [--lib lib.so] [--threads N] [--jit]

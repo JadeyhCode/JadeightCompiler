@@ -35,8 +35,8 @@ ck "-c 不产可执行" "[ ! -e '$TMP/aobj' ]"
 
 # 4) -target 交叉：只出目标文件，不假装链接
 "$J8C" "$TMP/a.j8" -target linux-arm64 -o "$TMP/arm" >/dev/null 2>&1
-ck "-target 交叉产 .o" "[ -s '$TMP/arm-linux-arm64.o' ]"
-ck "-target 交叉不产可执行" "[ ! -e '$TMP/arm-linux-arm64' ]"
+ck "-target 交叉产 .o" "[ -s '$TMP/arm.o' ]"
+ck "-target 交叉不产可执行" "[ ! -e '$TMP/arm' ]"
 
 # 5) --cpu 透传（-mcpu 可用即可编出可执行）
 "$J8C" "$TMP/a.j8" --native --cpu x86-64-v2 -o "$TMP/acpu" >/dev/null 2>&1

@@ -1117,9 +1117,9 @@ int main(int argc, char* argv[]) {
         for (auto& job : jobs) {
             const std::string& tag = job.first;
             const std::string& triple = job.second;
-            // 单目标且就是本机：-o 直接命名（gcc 习惯）；多目标或交叉目标才加 -TAG 后缀
-            const bool singleHost = explicitTargets && jobs.size() == 1 && tag == host;
-            const std::string outPath = (explicitTargets && !singleHost) ? (baseOut + "-" + tag) : baseOut;
+            // 单目标：-o 直接命名（gcc 习惯，无论本机/交叉）；多目标才加 -TAG 后缀
+            const bool singleTarget = explicitTargets && jobs.size() == 1;
+            const std::string outPath = (explicitTargets && !singleTarget) ? (baseOut + "-" + tag) : baseOut;
             std::string ir, aerr;
             std::vector<std::vector<j8::AotArrayInfo>> arrayRegions;
             for (auto* inst : sema.instances) {
