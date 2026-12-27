@@ -62,6 +62,7 @@ constexpr AotTarget kAotTargets[] = {
     {"linux-x86_64", "x86_64-pc-linux-gnu"},
     {"linux-arm64", "aarch64-linux-gnu"},
     {"windows-x86_64", "x86_64-pc-windows-msvc"},
+    {"windows-arm64", "aarch64-pc-windows-msvc"},
     {"macos-arm64", "arm64-apple-macosx11.0.0"},
     {"macos-x86_64", "x86_64-apple-macosx10.15.0"},
 };
