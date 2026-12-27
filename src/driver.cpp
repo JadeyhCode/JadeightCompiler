@@ -1085,6 +1085,17 @@ int main(int argc, char* argv[]) {
         // 最后一个"函数"是数据段（.FUNC __data），不是代码，AOT 要跳过
         if (!img.funcs.empty() && static_cast<int>(img.funcs.back().offset) == cg.dataStart())
             img.funcs.pop_back();
+        // 是否用到 DL_REG/DL_CALL：用到才链接 j8rt_ffi.c 与 -lffi（其余产物不依赖 libffi）
+        bool usesDynFfi = false;
+        for (const auto& ff : img.funcs) {
+            for (uint32_t at = ff.offset; at < ff.offset + ff.size;) {
+                const uint8_t* q = img.code.data() + at;
+                const uint32_t ln = jadeight::instrLen(q);
+                if (ln == 0) break;
+                if (q[0] == jadeight::OP_DL_REG || q[0] == jadeight::OP_DL_CALL) usesDynFfi = true;
+                at += ln;
+            }
+        }
         std::vector<std::string> extNames;
         bool usesStdlib = false;
         for (auto* d : sema.externs) {
@@ -1198,7 +1209,12 @@ int main(int argc, char* argv[]) {
             const std::string cc = (ccEnv && *ccEnv) ? ccEnv : "gcc";
             if (tag != host)
                 std::cerr << "j8c: 交叉链接 " << tag << " 使用 J8C_AOT_CC=" << cc << "\n";
-            if (run(cc + " -O2 " + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "'" + stdLink + " -lm -ldl -pthread -lffi") != 0) {
+            std::string ffiSrc, ffiLib;
+            if (usesDynFfi) {
+                ffiSrc = " '" + std::string(J8_RUNTIME_DIR) + "/j8rt_ffi.c'";
+                ffiLib = " -lffi";
+            }
+            if (run(cc + " -O2 " + strip + "-Wl,--gc-sections -o '" + outPath + "' '" + objPath + "' '" + rt + "'" + ffiSrc + stdLink + " -lm -ldl -pthread" + ffiLib) != 0) {
                 std::cerr << "j8c: 链接失败（运行时 " << rt << "）\n";
                 failed = true;
                 continue;

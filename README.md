@@ -52,7 +52,8 @@ j8run out.bc [--externs manifest.txt] [--lib lib.so] [--threads N] [--jit]
   默认不写 `.bc`；`-c` 只出 `.o`，`-target TAG` 指定目标平台（`linux-x86_64` 本机可链接，交叉目标只出 `.o`），
   `--cpu CPU` 透传 `llc -mcpu`，`--threads N` 写入 SPMD 线程数（默认读运行期 `J8_THREADS`），
   `--emit-lib` 产出 `.a`（与 `runtime/j8rt.c` 手工链接）。产物只依赖
-  libc/libm/libdl/libpthread/libffi，不需要 `j8run` 或 Jadeight VM。
+  libc/libm/libdl/libpthread（用到 `dl_reg`/`dl_call` 时才额外链接 `runtime/j8rt_ffi.c` + libffi），
+  不需要 `j8run` 或 Jadeight VM。
 
 ## 语言特性
 
