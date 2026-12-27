@@ -1223,6 +1223,16 @@ int main(int argc, char* argv[]) {
             if (optOk) std::remove(optPath.c_str());
             if (verbose) std::cerr << "j8c: AOT 产物 " << outPath << "（" << tag << "，IR: " << llPath << "）\n";
         }
+        // -S：AOT 模式下也保留 Jadeight 汇编文本（.jasm）
+        if (gOpts.emitAsm) {
+            std::string asmPath = baseOut;
+            const size_t dot = asmPath.rfind('.');
+            if (dot != std::string::npos) asmPath = asmPath.substr(0, dot);
+            asmPath += ".jasm";
+            std::ofstream out(asmPath);
+            if (out) out << asmText;
+            if (verbose) std::cerr << "j8c: 汇编文本: " << asmPath << "\n";
+        }
         if (!writePortable) return failed ? 1 : 0;
         output = bcOut;   // 继续写可移植产物
     } else if (!writePortable) {
