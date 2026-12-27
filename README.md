@@ -182,6 +182,17 @@ void main() {
 对 `tests/*.j8` 分别在 `-O0`/`-O2` 下编译运行，输出与同名
 `.expected` 逐行比对。当前 52 组用例（51 个 `t*.j8` + 1 个多文件用例）× `-O0`/`-O2`，加 index 工具 5 项，共 **109 通过 / 0 失败**（t10_atomic 为 --threads 4 多线程测试；t49–t61 覆盖标准库 FFI、函数指针、初始化、方言修复、多泛型参数、extern >8 实参、结构体返回值稳定副本、char switch 与 bool/u8 ternary）。
 
+AOT / 纯编译模式回归（`--native` 产物不依赖 j8run）：
+
+```bash
+./tests/native/run_native_tests.sh     # 14 项：--native/-c/--emit-lib/-target/--cpu/--threads
+./tests/native/run_native_matrix.sh    # 51 项：全部 tests/t*.j8 用 --native 编译运行
+./tests/native/run_native_diff.sh      # 51 项：native 与 j8run 输出逐字节一致
+./tests/native/run_cross_objects.sh    # 4 项：四目标（Linux/Win × x86-64/ARM64）.o 格式
+./tests/aot_battery/run_battery.sh     # 33 项：AOT 组合回归
+./tests/targets/run_targets_tests.sh   # 6 项：#targets/#portable
+```
+
 ## 已知问题
 
 - 默认优化级别为 `-O2`（`-O0` 作为可信基线）；当前回归在 `-O0`/`-O2` 两档均全绿。
