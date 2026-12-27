@@ -41,7 +41,7 @@ static void usage(const char* prog) {
               << "  --bundle-require NAME        运行期必须解析成功的库组（可多次/逗号分隔）\n"
               << "  --aot               提前编译：v3 字节码 → LLVM IR → opt -O3 → llc → 原生可执行文件\n"
               << "  --native            纯编译器模式（等价 --aot + --portable none），直接产出可执行文件\n"
-              << "  -target TAG         指定目标平台（别名 --aot-target；如 linux-x86_64）\n"
+              << "  -target TAG         指定目标平台（别名 --target / --aot-target；如 linux-x86_64）\n"
               << "  -c                  只编译为目标文件 .o，不链接（需配 --native/--aot）\n"
               << "  --emit-lib          编译并归档为静态库 .a（需配 --native/--aot）\n"
               << "  --cpu CPU           传给 llc 的 -mcpu（如 x86-64-v3 / native）\n"
@@ -823,7 +823,8 @@ int main(int argc, char* argv[]) {
         else if (a == "--emit-lib") emitLib = true;
         else if (a == "--threads" && i + 1 < argc) threadsOpt = std::atoi(argv[++i]);
         else if (a == "--cpu" && i + 1 < argc) cpuOverride = argv[++i];
-        else if (a == "-target" && i + 1 < argc) aotTargetsCmd.push_back(argv[++i]);
+        else if ((a == "-target" || a == "--target") && i + 1 < argc) aotTargetsCmd.push_back(argv[++i]);
+        else if (a.rfind("--target=", 0) == 0) aotTargetsCmd.push_back(a.substr(9));
         else if (a == "--link-stdlib") forceStdlib = true;
         else if (a == "--aot-target" && i + 1 < argc) aotTargetsCmd.push_back(argv[++i]);
         else if (a.rfind("--aot-target=", 0) == 0) aotTargetsCmd.push_back(a.substr(13));
