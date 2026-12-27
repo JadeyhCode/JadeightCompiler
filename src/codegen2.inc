@@ -438,12 +438,48 @@ void CodeGen::emitExpr(Expr* e, FuncInstance* inst) {
                 break;
             }
             if (isComparison(e->binOp)) {
-                Type* common = commonArithType(e->lhs->type, e->rhs->type);
-                emitExpr(e->lhs.get(), inst);
-                coerceOnStack(e->lhs->type, common, inst);
-                emitExpr(e->rhs.get(), inst);
-                coerceOnStack(e->rhs->type, common, inst);
-                emitCompare(e->binOp, common, inst);
+                // 函数指针相等性比较的是 {fn,env} 句柄里的 fn，不是句柄地址：
+                // 同一函数每次取址都是新句柄，按地址比会误判不相等。
+                const bool bothFnPtr = e->lhs->type && e->lhs->type->isFnPtr() &&
+                                       e->rhs->type && e->rhs->type->isFnPtr();
+                if (bothFnPtr && (e->binOp == BinaryOp::Eq || e->binOp == BinaryOp::Ne)) {
+                    // 左
+                    emitExpr(e->lhs.get(), inst);
+                    popReg(3, 8);
+                    {
+                        const std::string lGo = newLabel("fnl_go"), lEnd = newLabel("fnl_end");
+                        pushReg(3, 8); pushConst(8, 0);
+                        emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+                        branchOnFlag(lGo, lEnd);
+                        label(lGo);
+                        storeSlot(3, 8, tempOffset(inst, 22));
+                        loadPtr(3, 8, tempOffset(inst, 22));
+                        label(lEnd);
+                    }
+                    pushReg(3, 8);
+                    // 右
+                    emitExpr(e->rhs.get(), inst);
+                    popReg(3, 8);
+                    {
+                        const std::string lGo = newLabel("fnr_go"), lEnd = newLabel("fnr_end");
+                        pushReg(3, 8); pushConst(8, 0);
+                        emitCompare(BinaryOp::Ne, Type::make(TypeKind::U64), inst);
+                        branchOnFlag(lGo, lEnd);
+                        label(lGo);
+                        storeSlot(3, 8, tempOffset(inst, 22));
+                        loadPtr(3, 8, tempOffset(inst, 22));
+                        label(lEnd);
+                    }
+                    pushReg(3, 8);
+                    emitCompare(e->binOp, Type::make(TypeKind::U64), inst);
+                } else {
+                    Type* common = commonArithType(e->lhs->type, e->rhs->type);
+                    emitExpr(e->lhs.get(), inst);
+                    coerceOnStack(e->lhs->type, common, inst);
+                    emitExpr(e->rhs.get(), inst);
+                    coerceOnStack(e->rhs->type, common, inst);
+                    emitCompare(e->binOp, common, inst);
+                }
             } else {
                 // C 语义指针算术：ptr +/- int 时整数偏移乘以元素宽度
                 Type* pt = (e->lhs->type && e->lhs->type->kind == TypeKind::Ptr) ? e->lhs->type : nullptr;
@@ -1153,21 +1189,8 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
     ResolvedCall* rc = e->resolved;
     if (rc && rc->indVariadic) { emitIndirectVariadicCall(e, inst); return; }
 
-    // 1) 先求值全部实参并压入数据栈（嵌套闭包/函数调用不会互相覆盖寄存器）
-    for (size_t i = 0; i < e->args.size(); ++i) {
-        emitExpr(e->args[i].get(), inst);
-        Type* pt = (i < rc->indParamTypes.size()) ? rc->indParamTypes[i] : e->args[i]->type;
-        if (pt) coerceOnStack(e->args[i]->type, pt, inst);
-    }
-    for (size_t i = e->args.size(); i-- > 0;) {
-        Type* pt = (i < rc->indParamTypes.size()) ? rc->indParamTypes[i] : e->args[i]->type;
-        int w = pt ? (pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt))) : 8;
-        if (w <= 0) w = 8;
-        popReg(4 + static_cast<int>(i), w);
-    }
-
-    // 2) 求被调句柄并保存到当前函数帧内的专属临时槽（tempOffset 21，避开 FuncAddr 的 0..18 槽）
-    const int hHandleSlot = tempOffset(inst, 21);
+    // 1) 先求值被调句柄并留在数据栈上（目标可能是链式调用 h(1)(5)，其自身也会写 R4+
+    //    和 temp 槽；先压栈保存，后续实参求值/嵌套调用不会覆盖它）
     if (rc->fnSlotGlobal()) {
         auto so = staticOff_.find("G::" + rc->fnPtrGlobal);
         if (so != staticOff_.end()) {
@@ -1181,14 +1204,30 @@ void CodeGen::emitIndirectCall(Expr* e, FuncInstance* inst) {
             pushConst(8, 0);
             popReg(3, 8);
         }
+        pushReg(3, 8);
     } else if (rc->fnPtrSlot < 0) {
         emitExpr(e->lhs.get(), inst);
-        popReg(3, 8);
     } else {
         auto it = inst->slots.find(rc->fnPtrSlot);
         if (it == inst->slots.end()) { Diag::error(e->loc, "internal: function pointer slot not found"); pushConst(8, 0); }
-        else loadSlot(3, 8, it->second.offset);
+        else { loadSlot(3, 8, it->second.offset); pushReg(3, 8); }
     }
+
+    // 2) 求值全部实参并压入数据栈（嵌套闭包/函数调用不会互相覆盖寄存器）
+    for (size_t i = 0; i < e->args.size(); ++i) {
+        emitExpr(e->args[i].get(), inst);
+        Type* pt = (i < rc->indParamTypes.size()) ? rc->indParamTypes[i] : e->args[i]->type;
+        if (pt) coerceOnStack(e->args[i]->type, pt, inst);
+    }
+    for (size_t i = e->args.size(); i-- > 0;) {
+        Type* pt = (i < rc->indParamTypes.size()) ? rc->indParamTypes[i] : e->args[i]->type;
+        int w = pt ? (pt->isStruct() ? 8 : (pt->kind == TypeKind::Exist ? 16 : typeWidth(pt))) : 8;
+        if (w <= 0) w = 8;
+        popReg(4 + static_cast<int>(i), w);
+    }
+    // 3) 取回被调句柄并保存到当前函数帧内的专属临时槽（tempOffset 21，避开 FuncAddr 的 0..18 槽）
+    const int hHandleSlot = tempOffset(inst, 21);
+    popReg(3, 8);
     storeSlot(3, 8, hHandleSlot);
 
     // 3) 解引用句柄 {fn, env}，并做 NULL 保护
@@ -1244,7 +1283,33 @@ void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
     ResolvedCall* rc = e->resolved;
     const size_t fixedN = rc->indParamTypes.size();
     const size_t extraN = e->args.size() > fixedN ? e->args.size() - fixedN : 0;
-    // 目标表达式先求值并存入帧内临时槽（实参求值可能覆盖 R0..R3）
+    // 目标表达式先求值并压栈（实参求值可能覆盖 R0..R3；链式调用的目标自身也会写寄存器）
+    if (rc->fnSlotGlobal()) {
+        auto so = staticOff_.find("G::" + rc->fnPtrGlobal);
+        if (so != staticOff_.end()) {
+            pushStaticsBase(inst);
+            pushConst(8, static_cast<uint64_t>(so->second));
+            insT(OP_ADD, TD_PTR);
+            popReg(1, 8);
+            storeSlot(1, 8, tempOffset(inst, 22));
+            loadPtr(3, 8, tempOffset(inst, 22));
+        } else {
+            pushConst(8, 0);
+            popReg(3, 8);
+        }
+        pushReg(3, 8);
+    } else if (rc->fnPtrSlot < 0) {
+        emitExpr(e->lhs.get(), inst);
+    } else {
+        auto it = inst->slots.find(rc->fnPtrSlot);
+        if (it == inst->slots.end()) {
+            Diag::error(e->loc, "internal: function pointer slot not found");
+            pushConst(8, 0);
+            return;
+        }
+        loadSlot(3, 8, it->second.offset);
+        pushReg(3, 8);
+    }
 
     // 固定实参 → R4+i（与直接变参调用同序）
     for (size_t i = 0; i < fixedN; ++i) {
@@ -1281,35 +1346,9 @@ void CodeGen::emitIndirectVariadicCall(Expr* e, FuncInstance* inst) {
         popReg(2, 8);
         storePtr(2, 8, tempOffset(inst, 1));
     }
-    // 块指针先取进 R2：后面的全局目标加载会用到 temp0（pushStaticsBase 覆盖 bslot）
+    // 目标句柄在数据栈顶（先于实参求值压入）→ 取进 R3；块指针进 R2
+    popReg(3, 8);
     loadSlot(2, 8, bslot);
-    // 目标地址 → R3
-    if (rc->fnSlotGlobal()) {
-        auto so = staticOff_.find("G::" + rc->fnPtrGlobal);
-        if (so != staticOff_.end()) {
-            pushStaticsBase(inst);
-            pushConst(8, static_cast<uint64_t>(so->second));
-            insT(OP_ADD, TD_PTR);
-            popReg(1, 8);
-            const int tmpS = tempOffset(inst, 3);
-            storeSlot(1, 8, tmpS);
-            loadPtr(3, 8, tmpS);
-        } else {
-            pushConst(8, 0);
-            popReg(3, 8);
-        }
-    } else if (rc->fnPtrSlot < 0) {
-        emitExpr(e->lhs.get(), inst);
-        popReg(3, 8);
-    } else {
-        auto it = inst->slots.find(rc->fnPtrSlot);
-        if (it == inst->slots.end()) {
-            Diag::error(e->loc, "internal: function pointer slot not found");
-            pushConst(8, 0);
-            return;
-        }
-        loadSlot(3, 8, it->second.offset);
-    }
     const int hvSlot = tempOffset(inst, 21);
     storeSlot(3, 8, hvSlot);
     std::string lGoV = newLabel("Lindgo_v"), lSkipV = newLabel("Lindskip_v"), lEndV = newLabel("Lindend_v");
