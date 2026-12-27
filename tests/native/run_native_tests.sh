@@ -42,6 +42,13 @@ ck "-target 交叉不产可执行" "[ ! -e '$TMP/arm-linux-arm64' ]"
 "$J8C" "$TMP/a.j8" --native --cpu x86-64-v2 -o "$TMP/acpu" >/dev/null 2>&1
 ck "--cpu 可用" "[ -x '$TMP/acpu' ]"
 
+# 5b) --emit-lib 归档静态库，且可用运行时手工链接
+"$J8C" "$TMP/a.j8" --native --emit-lib -o "$TMP/alib" >/dev/null 2>&1
+ck "--emit-lib 产 .a" "[ -s '$TMP/alib.a' ]"
+ck "--emit-lib 不产可执行" "[ ! -e '$TMP/alib' ]"
+gcc -O2 -o "$TMP/alib_bin" "$TMP/alib.a" runtime/j8rt.c -lm -ldl -pthread -lffi >/dev/null 2>&1
+ck "静态库 + j8rt.c 可链接运行" "[ \"\$(timeout 10 '$TMP/alib_bin' | tr '\n' ' ')\" = 'native 55 ' ]"
+
 # 6) --native 覆盖 #portable bc（纯编译器模式只产原生）
 cat > "$TMP/b.j8" <<'SRC'
 #portable bc

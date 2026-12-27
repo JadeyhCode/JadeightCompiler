@@ -43,6 +43,7 @@ static void usage(const char* prog) {
               << "  --native            纯编译器模式（等价 --aot + --portable none），直接产出可执行文件\n"
               << "  -target TAG         指定目标平台（别名 --aot-target；如 linux-x86_64）\n"
               << "  -c                  只编译为目标文件 .o，不链接（需配 --native/--aot）\n"
+              << "  --emit-lib          编译并归档为静态库 .a（需配 --native/--aot）\n"
               << "  --cpu CPU           传给 llc 的 -mcpu（如 x86-64-v3 / native）\n"
               << "  --threads N         写入产物的 SPMD 线程数（默认读运行期 J8_THREADS，缺省 1）\n"
               << "  --aot-target TAG    为指定平台交叉编译 AOT（可多次；见 #targets 指令）\n"
@@ -779,7 +780,7 @@ int main(int argc, char* argv[]) {
     std::string renameOld, renameNew;
     bool renameWrite = false;
     bool verbose = false, dumpAst = false, aot = false, forceStdlib = false;
-    bool nativeMode = false, compileOnly = false;
+    bool nativeMode = false, compileOnly = false, emitLib = false;
     std::string cpuOverride;
     int threadsOpt = 0;
     std::vector<std::string> aotTargetsCmd;
@@ -818,6 +819,7 @@ int main(int argc, char* argv[]) {
         else if (a == "--aot") aot = true;
         else if (a == "--native") { aot = true; nativeMode = true; }
         else if (a == "-c") compileOnly = true;
+        else if (a == "--emit-lib") emitLib = true;
         else if (a == "--threads" && i + 1 < argc) threadsOpt = std::atoi(argv[++i]);
         else if (a == "--cpu" && i + 1 < argc) cpuOverride = argv[++i];
         else if (a == "-target" && i + 1 < argc) aotTargetsCmd.push_back(argv[++i]);
@@ -1157,6 +1159,21 @@ int main(int argc, char* argv[]) {
             if (compileOnly) {
                 if (verbose) std::cerr << "j8c: AOT 目标文件 " << objPath << "（" << tag << "）\n";
                 if (optOk) std::remove(optPath.c_str());
+                continue;
+            }
+            if (emitLib) {
+                const char* arEnv = std::getenv("J8C_AOT_AR");
+                const std::string ar = (arEnv && *arEnv) ? arEnv : "ar";
+                const std::string libPath = outPath + ".a";
+                std::remove(libPath.c_str());
+                if (run(ar + " rcs '" + libPath + "' '" + objPath + "'") != 0) {
+                    std::cerr << "j8c: 静态库归档失败（" << ar << "）\n";
+                    failed = true;
+                    continue;
+                }
+                std::remove(objPath.c_str());
+                if (optOk) std::remove(optPath.c_str());
+                if (verbose) std::cerr << "j8c: AOT 静态库 " << libPath << "（" << tag << "）\n";
                 continue;
             }
             const char* ccEnvEarly = std::getenv("J8C_AOT_CC");
