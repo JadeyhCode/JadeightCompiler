@@ -46,5 +46,10 @@ run str2    "hello "            'void main() { print("hello"); }'
 run arr2    "6 "                'void main() { u32 a[4] = {1, 2, 3}; u32 s = 0; for (u32 i = 0; i < 4; i = i + 1) { s = s + a[i]; } print(s); }'
 run ctypes  "-3 5 1.500 "       'void main() { int a = -3; unsigned int b = 5; double d = 1.5; print(a); print(b); print(d); }'
 run printfmt "x=42 y=-7 "        'void main() { printf("x=%d y=%d\n", 42, -7); }'
+run fnptr  "10 8 14 42 "      'typedef u32 (*Inner)(u32); static u32 inc(u32 x){return x+1;} static u32 dbl(u32 x){return x*2;} static Inner pick(u32 w){return w?dbl:inc;} void main(){ u32 (*(*h)(u32))(u32)=pick; print(h(1)(5)); u32 (*tbl[2])(u32)={inc,dbl}; print(tbl[0](7)); print(tbl[1](7)); Inner f=inc; Inner g=inc; print(f(41)); }'
+run closure "4 11 "           'void main(){ u32 s=0; for(u32 i=0;i<3;i=i+1){ s=s+i; } print(s+1); u32 a=5; u32 b=6; print(a+b); }'
+run reflect "42 true true "     '#include <reflect.h>
+static u64 twice(u64 x){return x*2;} void main(){ ptr nm="twice"; print(invoke(nm,21)); print(func_by_name("nope")==0); print(func_by_name("twice")!=0); }'
+run dlreg   "true 42 7 8 "   'void main(){ ptr h=dlopen("libc.so.6",2); ptr f=dlsym(h,"abs"); u32 id=dl_reg(f,"i32(i32)"); print(id!=4294967295); print(dl_call(id,"i32(i32)",-42)); print(dl_call(id,"i32(i32)",7)); ptr f2=dlsym(h,"strlen"); u32 id2=dl_reg(f2,"u64(ptr)"); print(dl_call(id2,"u64(ptr)","jadeight")); }'
 echo "===== AOT battery: $pass 通过 / $fail 失败 ====="
 [ "$fail" -eq 0 ]
