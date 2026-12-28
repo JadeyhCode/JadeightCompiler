@@ -27,13 +27,33 @@ public:
     uint32_t entryFuncIndex = 0;
     int dataStart() const { return dataStart_; }   // 数据段起点（最后一个"函数"其实是数据）
 
+    // -g：调试信息 JSON（modulePath 写入 module 字段）；须在 generate() 成功之后调用
+    std::string debugInfoJson(const std::string& modulePath) const;
+
 private:
     Sema* sema_;
     CompileOptions& opts_;
 
+    // 调试行记录（相对函数起点的 pc）
+    struct DbgLineRec { int relPc = 0; int file = -1; int line = 0; int col = 0; };
+
     // ---------------- 发射器 ----------------
     struct Emitter {
         bool counting = false;
+        std::vector<DbgLineRec>* dbgLines = nullptr;   // 非空时记录 (pc, 源位置)
+        SourceLoc curLoc;
+        bool hasLoc = false;
+        void setLoc(const SourceLoc& l) { curLoc = l; hasLoc = true; }
+        void clearLoc() { hasLoc = false; }
+        void recordAt(int at) {
+            if (!dbgLines || !hasLoc || curLoc.fileId < 0) return;
+            if (!dbgLines->empty()) {
+                const DbgLineRec& b = dbgLines->back();
+                if (b.relPc == at) return;
+                if (b.file == curLoc.fileId && b.line == curLoc.line && b.col == curLoc.col) return;
+            }
+            dbgLines->push_back(DbgLineRec{at, curLoc.fileId, curLoc.line, curLoc.col});
+        }
         std::string* out = nullptr;
         std::map<std::string, int>* labels = nullptr;
         int pc = 0;
@@ -49,9 +69,11 @@ private:
             counting = c; out = o; labels = lb; pc = 0; depth = 0; maxDepth = 0;
         }
         void ins(uint8_t op, const std::string& args = "", const std::string& comment = "") {
+            const int at = pc;
             lastOp_ = op; lastWidth_ = 0; lastLen_ = static_cast<int>(jadeight::opLenFixed(op));
             lastStart_ = out ? out->size() : 0;
             pc += lastLen_;
+            recordAt(at);
             if (!counting) writeIns(op, {}, args, comment);
         }
         // 若最后一条是「压入 w 字节的值」，直接撤销（语句表达式的值没人要）
@@ -60,6 +82,7 @@ private:
             if (lastWidth_ != w) return false;
             if (!counting && out) out->resize(lastStart_);
             pc -= lastLen_;
+            if (dbgLines) while (!dbgLines->empty() && dbgLines->back().relPc >= pc) dbgLines->pop_back();
             depth -= w;
             lastOp_ = 0;
             return true;
@@ -79,14 +102,18 @@ private:
             int len = static_cast<int>(jadeight::opLenFixed(op));
             if (op == jadeight::OP_MOVI || op == jadeight::OP_PUSH_IMM)
                 len += jadeight::tdBytes(td);
+            const int at = pc;
             lastOp_ = op; lastWidth_ = jadeight::tdBytes(td); lastLen_ = len;
             lastStart_ = out ? out->size() : 0;
             pc += len;
+            recordAt(at);
             if (!counting) writeIns(op, jadeight::tdName(td), args, comment);
         }
         // ISA v3 的 CVT 同时带源/目标类型
         void insCvt(uint8_t src, uint8_t dst, const std::string& comment = "") {
+            const int at = pc;
             pc += 3;
+            recordAt(at);
             if (!counting) {
                 std::string a(jadeight::tdName(src));
                 a += ", ";
@@ -97,7 +124,9 @@ private:
         // ISA v3 的 OP_CMP 带一个子操作（LT/LE/EQ/NE/GT/GE）
         void insCmp(uint8_t sub, uint8_t td, const std::string& comment = "") {
             static const char* names[] = {"LT", "LE", "EQ", "NE", "GT", "GE"};
+            const int at = pc;
             pc += 3;
+            recordAt(at);
             if (!counting) {
                 std::string a(names[sub & 7]);
                 a.push_back(' ');
@@ -136,6 +165,10 @@ private:
     std::vector<std::map<std::string, int>> labelPos_;
     std::vector<std::map<std::string, int>> labelPosEmit_;
     int mainIndex_ = -1;
+
+    // -g：每个函数实例的调试行记录（下标同 sema_->instances）与局部声明 pc
+    std::vector<std::vector<DbgLineRec>> dbgLines_;
+    std::vector<std::map<int, int>> localDeclPc_;
 
     // ---------------- 数据段 ----------------
     std::vector<std::string> strings_;

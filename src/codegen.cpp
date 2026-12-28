@@ -1,6 +1,7 @@
 // codegen.cpp — J8 代码生成实现
 #include "codegen.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -568,6 +569,9 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
     labelCount_ = 0;
     labelPosEmit_.clear();
     for (size_t i = 0; i < sema_->instances.size(); ++i) labelPosEmit_.emplace_back();
+    // -g：调试行记录按最终函数实例集合重建
+    dbgLines_.assign(sema_->instances.size(), {});
+    localDeclPc_.assign(sema_->instances.size(), {});
     asmText.clear();
     // ISA v3：每个函数用 .FUNC 划出来（汇编器据此产出函数目录），
     // .ENTRY 用绝对偏移，汇编器会换算成入口函数下标。
@@ -579,7 +583,10 @@ bool CodeGen::generate(std::string& asmText, std::vector<uint8_t>& outBytes,
         asmText += ".FUNC " + fi2->key + " " + std::to_string(fi2->paramBytes) + " " +
                    std::to_string(fi2->retBytes) + "\n";
         em_.reset(false, &asmText, &labelPosEmit_[i]);
+        em_.dbgLines = opts_.debugInfo ? &dbgLines_[i] : nullptr;
+        em_.clearLoc();
         emitFunction(fi2, static_cast<int>(i), false);
+        em_.dbgLines = nullptr;
         if (getenv("J8_DEBUG_LABELS")) {
             fprintf(stderr, "  inst=%zu emit-labels=%zu\n", i, labelPosEmit_[i].size());
             for (auto& [n2, p2] : labelPos_[i]) fprintf(stderr, "    %s=%d\n", n2.c_str(), p2);
@@ -851,6 +858,14 @@ void CodeGen::emitStmts(std::vector<StmtPtr>& body, FuncInstance* inst) {
 void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
     if (!s) return;
     em_.beginStmt();
+    em_.setLoc(s->loc);
+    if (opts_.debugInfo && curFuncIdx_ >= 0 && static_cast<size_t>(curFuncIdx_) < localDeclPc_.size()) {
+        int vid = -1;
+        if (s->kind == StmtKind::VarDecl && s->varDecl) vid = s->varDecl->varId;
+        else if (s->kind == StmtKind::For && s->forVar) vid = s->forVar->varId;
+        if (vid >= 0 && !localDeclPc_[static_cast<size_t>(curFuncIdx_)].count(vid))
+            localDeclPc_[static_cast<size_t>(curFuncIdx_)][vid] = em_.pc;
+    }
     switch (s->kind) {
         case StmtKind::Block:
             emitStmts(s->body, inst);
@@ -1123,4 +1138,161 @@ void CodeGen::emitStmt(Stmt* s, FuncInstance* inst) {
 // 占位：完整实现在 codegen2.cpp（见文件尾部的 include）
 #include "codegen2.inc"
 
+} // namespace j8
+
+// ==================== 调试信息（-g） ====================
+namespace j8 {
+namespace {
+static std::string jsonEsc(const std::string& s) {
+    std::string o;
+    o.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof buf, "\\u%04x", c);
+                    o += buf;
+                } else o.push_back(static_cast<char>(c));
+        }
+    }
+    return o;
+}
+} // namespace
+
+std::string CodeGen::debugInfoJson(const std::string& modulePath) const {
+    std::ostringstream o;
+    o << "{\n";
+    o << "  \"version\": 1,\n";
+    o << "  \"module\": \"" << jsonEsc(modulePath) << "\",\n";
+    o << "  \"sources\": [";
+    for (size_t i = 0; i < Diag::sourceFiles.size(); ++i) {
+        if (i) o << ", ";
+        o << "\"" << jsonEsc(Diag::sourceFiles[i]) << "\"";
+    }
+    o << "],\n";
+    o << "  \"entryFunc\": " << entryFuncIndex << ",\n";
+
+    // functions
+    o << "  \"functions\": [\n";
+    for (size_t i = 0; i < sema_->instances.size(); ++i) {
+        FuncInstance* fi = sema_->instances[i];
+        if (!fi) continue;
+        const int pcStart = (i < moduleFuncs.size()) ? static_cast<int>(moduleFuncs[i].offset) : 0;
+        const int pcEnd = (i < moduleFuncs.size()) ? static_cast<int>(moduleFuncs[i].offset + moduleFuncs[i].size) : 0;
+        int fileId = fi->fn ? fi->fn->loc.fileId : -1;
+        int line = fi->fn ? fi->fn->loc.line : 0;
+        int endLine = line;
+        if (i < dbgLines_.size()) for (const auto& r : dbgLines_[i]) if (r.line > endLine) endLine = r.line;
+        o << "    {\"index\": " << i
+          << ", \"name\": \"" << jsonEsc(fi->fn ? fi->fn->name : fi->key) << "\""
+          << ", \"key\": \"" << jsonEsc(fi->key) << "\""
+          << ", \"file\": " << fileId << ", \"line\": " << line << ", \"endLine\": " << endLine
+          << ", \"pcStart\": " << pcStart << ", \"pcEnd\": " << pcEnd
+          << ", \"retBytes\": " << fi->retBytes
+          << ", \"paramBytes\": " << fi->paramBytes
+          << ", \"localBytes\": " << fi->localBytes
+          << ", \"params\": [";
+        {
+            std::vector<const VarSlot*> ps;
+            for (auto& [id, vs] : fi->slots) if (vs.isParam) ps.push_back(&vs);
+            std::sort(ps.begin(), ps.end(), [](const VarSlot* a, const VarSlot* b) { return a->offset < b->offset; });
+            bool first = true;
+            for (const VarSlot* vs : ps) {
+                if (!first) o << ", ";
+                first = false;
+                o << "{\"name\": \"" << jsonEsc(vs->name) << "\", \"type\": \""
+                  << jsonEsc(vs->type ? vs->type->str() : "void") << "\", \"offset\": " << vs->offset
+                  << ", \"width\": " << vs->width << "}";
+            }
+        }
+        o << "], \"locals\": [";
+        {
+            std::vector<std::pair<int, const VarSlot*>> ls;
+            for (auto& [id, vs] : fi->slots)
+                if (!vs.isParam && !vs.isStatic) ls.emplace_back(id, &vs);
+            std::sort(ls.begin(), ls.end(), [](auto& a, auto& b) { return a.first < b.first; });
+            bool first = true;
+            for (auto& [id, vs] : ls) {
+                if (!first) o << ", ";
+                first = false;
+                int declPc = pcStart;
+                if (i < localDeclPc_.size()) {
+                    auto it = localDeclPc_[i].find(id);
+                    if (it != localDeclPc_[i].end()) declPc = pcStart + it->second;
+                }
+                o << "{\"name\": \"" << jsonEsc(vs->name) << "\", \"type\": \""
+                  << jsonEsc(vs->type ? vs->type->str() : "void") << "\", \"offset\": " << vs->offset
+                  << ", \"width\": " << vs->width << ", \"scope\": " << vs->scopeId
+                  << ", \"declPc\": " << declPc << ", \"static\": false}";
+            }
+        }
+        o << "], \"staticLocals\": [";
+        {
+            bool first = true;
+            for (auto& [id, vs] : fi->slots) {
+                if (!vs.isStatic) continue;
+                const std::string key = fi->key + "::" + vs.name;
+                auto it = staticOff_.find(key);
+                if (it == staticOff_.end()) continue;
+                if (!first) o << ", ";
+                first = false;
+                o << "{\"name\": \"" << jsonEsc(vs.name) << "\", \"type\": \""
+                  << jsonEsc(vs.type ? vs.type->str() : "void") << "\", \"width\": " << vs.width
+                  << ", \"staticOffset\": " << it->second << "}";
+            }
+        }
+        o << "]}";
+        if (i + 1 < sema_->instances.size()) o << ",";
+        o << "\n";
+    }
+    o << "  ],\n";
+
+    // lines（模块绝对 pc，按 pc 升序）
+    std::vector<std::pair<int, DbgLineRec>> all;
+    for (size_t i = 0; i < dbgLines_.size(); ++i) {
+        const int base = (i < moduleFuncs.size()) ? static_cast<int>(moduleFuncs[i].offset) : 0;
+        for (const auto& r : dbgLines_[i]) all.emplace_back(base + r.relPc, r);
+    }
+    std::sort(all.begin(), all.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    o << "  \"lines\": [\n";
+    for (size_t i = 0; i < all.size(); ++i) {
+        const DbgLineRec& r = all[i].second;
+        o << "    {\"pc\": " << all[i].first << ", \"file\": " << r.file
+          << ", \"line\": " << r.line << ", \"col\": " << r.col << "}";
+        if (i + 1 < all.size()) o << ",";
+        o << "\n";
+    }
+    o << "  ],\n";
+
+    // globals
+    o << "  \"globals\": [";
+    {
+        bool first = true;
+        std::vector<std::pair<std::string, const VarSlot*>> gs;
+        for (auto& [n, vs] : sema_->globals) gs.emplace_back(n, &vs);
+        std::sort(gs.begin(), gs.end(), [](auto& a, auto& b) {
+            auto oa = 0, ob = 0;
+            (void)oa; (void)ob;
+            return a.first < b.first;
+        });
+        for (auto& [n, vs] : gs) {
+            auto it = staticOff_.find("G::" + n);
+            if (it == staticOff_.end()) continue;
+            if (!first) o << ", ";
+            first = false;
+            o << "{\"name\": \"" << jsonEsc(n) << "\", \"type\": \""
+              << jsonEsc(vs->type ? vs->type->str() : "void") << "\", \"offset\": " << it->second
+              << ", \"width\": " << vs->width << "}";
+        }
+    }
+    o << "]\n";
+    o << "}\n";
+    return o.str();
+}
 } // namespace j8

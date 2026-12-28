@@ -184,8 +184,11 @@ void CodeGen::emitFunction(FuncInstance* inst, int idx, bool counting) {
     }
     if (!counting) {
         em_.comment("=== function " + inst->key + " @ " + std::to_string(codeOff_[idx]) + " ===");
+        // -g：函数序言归属到声明行（在声明行下断点可停在入口）
+        em_.setLoc(inst->fn ? inst->fn->loc : SourceLoc{});
     }
     emitPrologue(inst);
+    em_.clearLoc();
     if (inst->compileBody) {
         if (inst->compileBody->kind == StmtKind::Block) {
             emitStmts(inst->compileBody->body, inst);
@@ -193,6 +196,7 @@ void CodeGen::emitFunction(FuncInstance* inst, int idx, bool counting) {
             emitStmt(inst->compileBody, inst);
         }
     }
+    em_.clearLoc();
     emitReturn(inst);   // 兜底返回（不可达时无害）
 }
 

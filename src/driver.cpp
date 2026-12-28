@@ -49,7 +49,8 @@ static void usage(const char* prog) {
               << "  --aot-target TAG    为指定平台交叉编译 AOT（可多次；见 #targets 指令）\n"
               << "  --link-stdlib      AOT 链接时强制加入 libj8std.a（默认只在引用 jadure_*/tvg_* extern 时自动加）\n"
               << "  -v / --verbose     详细输出\n"
-              << "  --dump-ast         打印 AST\n";
+              << "  --dump-ast         打印 AST\n"
+              << "  -g / --debug-info  输出调试信息 <out>.dbg.json（供 j8dbg 使用）\n";
 }
 
 // ---------------- 模块级构建指令 ----------------
@@ -729,7 +730,10 @@ static bool preprocessMacros(std::vector<Token>& toks, const std::string& baseDi
                 std::ifstream f(path, std::ios::binary);
                 if (!f) { Diag::error(t.loc, "无法打开 #include 文件: " + path); return false; }
                 std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-                Lexer lx(src);
+                // 被包含文件注册为独立 fileId：诊断与调试行号才能指回真实文件
+                int incFileId = static_cast<int>(Diag::sourceFiles.size());
+                Diag::sourceFiles.push_back(path);
+                Lexer lx(src, incFileId);
                 auto sub = lx.tokenize();
                 if (!lx.ok()) { Diag::error(t.loc, "#include 文件词法分析失败: " + path); return false; }
                 if (!processTokens(sub, depth + 1)) return false;   // 递归处理会直接写入 out
@@ -817,6 +821,7 @@ int main(int argc, char* argv[]) {
         else if (a == "-emit-externs" && i + 1 < argc) externsPath = argv[++i];
         else if (a == "-v" || a == "--verbose") verbose = true;
         else if (a == "--dump-ast") dumpAst = true;
+        else if (a == "-g" || a == "--debug-info") gOpts.debugInfo = true;
         else if (a == "--aot") aot = true;
         else if (a == "--native") { aot = true; nativeMode = true; }
         else if (a == "-c") compileOnly = true;
@@ -1297,6 +1302,23 @@ int main(int argc, char* argv[]) {
         std::ofstream out(asmPath);
         if (out) out << asmText;
         if (verbose) std::cout << "汇编文本: " << asmPath << "\n";
+    }
+
+    // -g：调试信息 sidecar（j8dbg 用）
+    if (gOpts.debugInfo) {
+        const std::string dbgPath = output + ".dbg.json";
+        std::ofstream dout(dbgPath);
+        if (!dout) {
+            std::cerr << "j8c: 无法写入调试信息 " << dbgPath << "\n";
+            return 1;
+        }
+        dout << cg.debugInfoJson(output);
+        dout.close();
+        if (!dout) {
+            std::cerr << "j8c: 写入调试信息失败 " << dbgPath << "\n";
+            return 1;
+        }
+        if (verbose) std::cerr << "j8c: 调试信息 " << dbgPath << "\n";
     }
 
     // extern manifest
