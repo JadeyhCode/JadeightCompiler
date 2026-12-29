@@ -274,8 +274,15 @@ struct Decl {
     Decl(DeclKind k, const SourceLoc& l) : kind(k), loc(l) {}
 };
 
+// 枚举常量组（供 -g 调试信息输出）
+struct EnumInfo {
+    std::string name;                                   // 枚举名（匿名/typedef 时为别名或空）
+    std::vector<std::pair<std::string, long long>> values;
+};
+
 struct Program {
     std::vector<DeclPtr> decls;
+    std::vector<EnumInfo> enums;
 };
 
 // AST 深拷贝（optimize.cpp 实现）

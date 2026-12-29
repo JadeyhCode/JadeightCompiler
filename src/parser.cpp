@@ -437,6 +437,7 @@ std::unique_ptr<Program> Parser::parseProgram() {
                 next();   // enum
                 if (!expect(Tok::LBrace, "'{'")) break;
                 long long ev2 = 0;
+                EnumInfo ei;
                 while (!at(Tok::RBrace) && !at(Tok::End)) {
                     if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected enumerator"); ok_ = false; break; }
                     const std::string nm = next().text;
@@ -445,6 +446,7 @@ std::unique_ptr<Program> Parser::parseProgram() {
                         ev2 = static_cast<long long>(next().intVal);
                     }
                     enumConsts_[nm] = ev2++;
+                    ei.values.emplace_back(nm, ev2 - 1);
                     if (!accept(Tok::Comma)) break;
                 }
                 if (!expect(Tok::RBrace, "'}'")) break;
@@ -452,6 +454,8 @@ std::unique_ptr<Program> Parser::parseProgram() {
                 const std::string alias = next().text;
                 expect(Tok::Semicolon, "';'");
                 typedefs_[alias] = "i32";
+                ei.name = alias;
+                if (!ei.values.empty()) prog->enums.push_back(std::move(ei));
                 if (!ok_) break;
                 continue;
             }
@@ -510,12 +514,15 @@ std::unique_ptr<Program> Parser::parseProgram() {
         // enum [Name] { A, B = 3, ... };（C 兼容：常量在表达式里按字面量替换）
         if (at(Tok::Ident) && peek().text == "enum") {
             next();
+            std::string enumName;
             if (at(Tok::Ident) && at(Tok::LBrace, 1)) {
                 typedefs_[peek().text] = "i32";   // 枚举名作为类型别名（C 的 enum 即 int）
+                enumName = peek().text;
                 next();
             }
             if (!expect(Tok::LBrace, "'{'")) { ok_ = false; break; }
             long long ev = 0;
+            EnumInfo ei;
             while (!at(Tok::RBrace) && !at(Tok::End)) {
                 if (!at(Tok::Ident)) { Diag::error(peek().loc, "expected enumerator"); ok_ = false; break; }
                 const std::string nm = next().text;
@@ -524,10 +531,13 @@ std::unique_ptr<Program> Parser::parseProgram() {
                     ev = static_cast<long long>(next().intVal);
                 }
                 enumConsts_[nm] = ev++;
+                ei.values.emplace_back(nm, ev - 1);
                 if (!accept(Tok::Comma)) break;
             }
             expect(Tok::RBrace, "'}'");
             expect(Tok::Semicolon, "';'");
+            ei.name = enumName;
+            if (!ei.values.empty()) prog->enums.push_back(std::move(ei));
             if (!ok_) break;
             continue;
         }

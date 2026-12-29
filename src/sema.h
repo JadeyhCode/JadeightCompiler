@@ -155,6 +155,7 @@ public:
     Decl* findImpl(const std::string& proto, const std::string& type);
     int sizeOf(Type* t);
     int structSize(Decl* d);
+    Program* program() const { return prog_; }
     // 花括号初始化展平后的 C 花括号省略规则：按字段声明顺序（数组字段占 arraySize 个）消耗 nInit 个初始化
     std::vector<StructInitSlot> structInitPlan(Decl* sd, size_t nInit, bool& tooMany);
 

@@ -1163,12 +1163,31 @@ static std::string jsonEsc(const std::string& s) {
     }
     return o;
 }
+
+// v2 调试信息：槽的聚合/数组元数据（isArray/arrayDim2/isStruct/elemType/count）
+static std::string dbgVarMetaJson(const VarSlot* v, Sema* sema) {
+    std::ostringstream m;
+    m << ", \"isArray\": " << (v->isArray ? "true" : "false")
+      << ", \"arrayDim2\": " << v->arrayDim2
+      << ", \"isStruct\": " << ((v->type && v->type->isStruct()) ? "true" : "false");
+    // 元素类型：数组槽 type 为 T*，元素取 pointee；非数组取 type 自身
+    Type* et = v->type;
+    if (et && et->kind == TypeKind::Ptr && et->pointee && v->isArray) et = et->pointee;
+    m << ", \"elemType\": \"" << jsonEsc(et ? et->str() : "void") << "\"";
+    int cnt = 0;
+    if (v->isArray) {
+        const int ew = et ? sema->sizeOf(et) : 0;
+        if (ew > 0) cnt = v->width / ew;
+    }
+    m << ", \"count\": " << cnt;
+    return m.str();
+}
 } // namespace
 
 std::string CodeGen::debugInfoJson(const std::string& modulePath) const {
     std::ostringstream o;
     o << "{\n";
-    o << "  \"version\": 1,\n";
+    o << "  \"version\": 2,\n";
     o << "  \"module\": \"" << jsonEsc(modulePath) << "\",\n";
     o << "  \"sources\": [";
     for (size_t i = 0; i < Diag::sourceFiles.size(); ++i) {
@@ -1189,8 +1208,37 @@ std::string CodeGen::debugInfoJson(const std::string& modulePath) const {
         int line = fi->fn ? fi->fn->loc.line : 0;
         int endLine = line;
         if (i < dbgLines_.size()) for (const auto& r : dbgLines_[i]) if (r.line > endLine) endLine = r.line;
+        // 友好函数名：impl 方法 <Proto>.<Type>.<method>；泛型实例保留 key 的 <...> 后缀
+        std::string dispName;
+        std::string fnKind = "function";
+        if (fi->fn) {
+            if (fi->fn->kind == DeclKind::Impl) {
+                fnKind = "impl";
+                // key = impl_<Proto>_<Type>_<method>
+                std::string k = fi->key;
+                if (k.compare(0, 5, "impl_") == 0) k = k.substr(5);
+                const std::string prefix = fi->fn->protoName + "_" + fi->fn->typeName + "_";
+                if (k.compare(0, prefix.size(), prefix) == 0) {
+                    dispName = fi->fn->protoName + "." + fi->fn->typeName + "." + k.substr(prefix.size());
+                } else {
+                    dispName = k;
+                }
+            } else if (fi->fn->kind == DeclKind::System) {
+                fnKind = "system";
+            }
+        }
+        if (dispName.empty()) {
+            if (fi->fn && !fi->fn->name.empty()) dispName = fi->fn->name;
+            else dispName = fi->key;
+            // 泛型实例：key 形如 name<T,U>，name 取 key 前缀保留后缀
+            if (fi->fn && !fi->fn->name.empty() && fi->key != fi->fn->name) {
+                const std::string pfx = fi->fn->name + "<";
+                if (fi->key.compare(0, pfx.size(), pfx) == 0) dispName = fi->key;
+            }
+        }
         o << "    {\"index\": " << i
-          << ", \"name\": \"" << jsonEsc(fi->fn ? fi->fn->name : fi->key) << "\""
+          << ", \"name\": \"" << jsonEsc(dispName) << "\""
+          << ", \"kind\": \"" << fnKind << "\""
           << ", \"key\": \"" << jsonEsc(fi->key) << "\""
           << ", \"file\": " << fileId << ", \"line\": " << line << ", \"endLine\": " << endLine
           << ", \"pcStart\": " << pcStart << ", \"pcEnd\": " << pcEnd
@@ -1208,7 +1256,7 @@ std::string CodeGen::debugInfoJson(const std::string& modulePath) const {
                 first = false;
                 o << "{\"name\": \"" << jsonEsc(vs->name) << "\", \"type\": \""
                   << jsonEsc(vs->type ? vs->type->str() : "void") << "\", \"offset\": " << vs->offset
-                  << ", \"width\": " << vs->width << "}";
+                  << ", \"width\": " << vs->width << dbgVarMetaJson(vs, sema_) << "}";
             }
         }
         o << "], \"locals\": [";
@@ -1228,7 +1276,8 @@ std::string CodeGen::debugInfoJson(const std::string& modulePath) const {
                 }
                 o << "{\"name\": \"" << jsonEsc(vs->name) << "\", \"type\": \""
                   << jsonEsc(vs->type ? vs->type->str() : "void") << "\", \"offset\": " << vs->offset
-                  << ", \"width\": " << vs->width << ", \"scope\": " << vs->scopeId
+                  << ", \"width\": " << vs->width << dbgVarMetaJson(vs, sema_)
+                  << ", \"scope\": " << vs->scopeId
                   << ", \"declPc\": " << declPc << ", \"static\": false}";
             }
         }
@@ -1244,7 +1293,7 @@ std::string CodeGen::debugInfoJson(const std::string& modulePath) const {
                 first = false;
                 o << "{\"name\": \"" << jsonEsc(vs.name) << "\", \"type\": \""
                   << jsonEsc(vs.type ? vs.type->str() : "void") << "\", \"width\": " << vs.width
-                  << ", \"staticOffset\": " << it->second << "}";
+                  << ", \"staticOffset\": " << it->second << dbgVarMetaJson(&vs, sema_) << "}";
             }
         }
         o << "]}";
@@ -1288,7 +1337,60 @@ std::string CodeGen::debugInfoJson(const std::string& modulePath) const {
             first = false;
             o << "{\"name\": \"" << jsonEsc(n) << "\", \"type\": \""
               << jsonEsc(vs->type ? vs->type->str() : "void") << "\", \"offset\": " << it->second
-              << ", \"width\": " << vs->width << "}";
+              << ", \"width\": " << vs->width << dbgVarMetaJson(vs, sema_) << "}";
+        }
+    }
+    o << "],\n";
+
+    // types：struct / union / component 布局（v2）
+    o << "  \"types\": [\n";
+    {
+        // 按名字排序保证输出稳定
+        std::vector<std::pair<std::string, Decl*>> ts;
+        for (auto& [n, d] : sema_->structs) if (d) ts.emplace_back(n, d);
+        std::sort(ts.begin(), ts.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        bool first = true;
+        for (auto& [n, d] : ts) {
+            std::string kind = "struct";
+            if (d->kind == DeclKind::Component) kind = "component";
+            else if (d->isUnion) kind = "union";
+            if (!first) o << ",\n";
+            first = false;
+            o << "    {\"name\": \"" << jsonEsc(d->name) << "\", \"kind\": \"" << kind
+              << "\", \"size\": " << d->structSize << ", \"fields\": [";
+            bool ffirst = true;
+            for (auto& f : d->fields) {
+                Type* ft = f.type ? f.type : sema_->resolveType(f.typeName);
+                const int fw = f.type ? sema_->sizeOf(f.type) : sema_->sizeOf(ft);
+                if (!ffirst) o << ", ";
+                ffirst = false;
+                o << "{\"name\": \"" << jsonEsc(f.name) << "\", \"type\": \""
+                  << jsonEsc(ft ? ft->str() : "void") << "\", \"offset\": " << f.offset
+                  << ", \"width\": " << fw << ", \"arraySize\": " << f.arraySize
+                  << ", \"bitWidth\": " << f.bitWidth << "}";
+            }
+            o << "]}";
+        }
+    }
+    o << "\n  ],\n";
+
+    // enums：解析期收集的枚举常量组（v2）
+    o << "  \"enums\": [";
+    {
+        bool first = true;
+        if (sema_->program()) {
+            for (const auto& e : sema_->program()->enums) {
+                if (!first) o << ", ";
+                first = false;
+                o << "{\"name\": \"" << jsonEsc(e.name) << "\", \"values\": [";
+                bool vfirst = true;
+                for (const auto& [vn, vv] : e.values) {
+                    if (!vfirst) o << ", ";
+                    vfirst = false;
+                    o << "{\"name\": \"" << jsonEsc(vn) << "\", \"value\": " << vv << "}";
+                }
+                o << "]}";
+            }
         }
     }
     o << "]\n";
